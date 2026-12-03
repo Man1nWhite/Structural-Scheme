@@ -111,6 +111,18 @@ test('Draw.io и SVG показывают одинаковые подписи', 
   assert.ok(all.includes(`<b>${html(m.title)}</b>`), 'заголовок');
 });
 
+test('Draw.io использует обрезанную подпись помещения, как SVG', () => {
+  const state = sampleState();
+  state.project.operatorName = 'Операторная управления установкой '.repeat(6) + 'и ещё длиннее';
+  const m = core.buildScheme(state);
+  const room = m.rooms.find(r => r.id === 'lvl_op');
+  assert.ok(room.nameText.length < room.name.length, 'модель обрезала подпись помещения');
+  const doc = parseXml(core.toDrawio(m));
+  const cell = [...doc.getElementsByTagName('mxCell')].find(c => c.getAttribute('id') === 'lvl_op');
+  assert.ok(cell, 'ячейка помещения есть в Draw.io');
+  assert.equal(cell.getAttribute('value'), room.nameText, 'подпись Draw.io совпадает с nameText модели');
+});
+
 test('связи Draw.io идут по тем же точкам, что и в SVG', () => {
   const m = core.buildScheme(sampleState());
   const doc = parseXml(core.toDrawio(m));

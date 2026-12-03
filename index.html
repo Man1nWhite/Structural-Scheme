@@ -400,6 +400,13 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
     const n = Math.floor(Number(value));
     return Number.isFinite(n) ? Math.min(PER_ROW_MAX, Math.max(1, n)) : 1;
   };
+  // Зажатое «блоков в ряду» в формате поля ввода: числовая строка остаётся
+  // строкой, остальное — число. Общий для serializeState и normalizeState,
+  // чтобы формат не разъезжался между сохранением и загрузкой.
+  const normalizePerRow = (value) => {
+    const wasNumber = typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value));
+    return wasNumber ? String(clampPerRow(value)) : clampPerRow(value);
+  };
   // Количества оборудования и сигналов — целые неотрицательные числа.
   // Пустое количество сигнала обрабатывается отдельно в normalizeState.
   const COUNT_MAX = 99999;
@@ -565,11 +572,10 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
   function serializeState(state) {
     // blocksPerRow записывается зажатым: даже если поле ввода отредактировано
     // в мусор, файл не получит недопустимое значение (лист не растянется,
-    // PNG не выйдет за пределы canvas). Формат тот же, что у normalizeState:
-    // числовая строка остаётся строкой, остальное — число.
+    // PNG не выйдет за пределы canvas). Формат задаёт normalizePerRow —
+    // тот же, что при загрузке.
     const perRow = state.project.blocksPerRow;
-    const wasNumber = typeof perRow === 'string' && perRow.trim() !== '' && Number.isFinite(Number(perRow));
-    const project = { ...state.project, blocksPerRow: wasNumber ? String(clampPerRow(perRow)) : clampPerRow(perRow) };
+    const project = { ...state.project, blocksPerRow: normalizePerRow(perRow) };
     const out = { format: FORMAT, version: FORMAT_VERSION, project };
     LIST_KEYS.forEach(k => { out[k] = state[k]; });
     return JSON.stringify(out, null, 2);
@@ -605,9 +611,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
     }
     const state = { project: pickKnown(raw.project, PROJECT_DEFAULTS) };
     // Из поля ввода число приходит строкой: сохраняем строку, если в ней было число.
-    const perRow = state.project.blocksPerRow;
-    const wasNumber = typeof perRow === 'string' && perRow.trim() !== '' && Number.isFinite(Number(perRow));
-    state.project.blocksPerRow = wasNumber ? String(clampPerRow(perRow)) : clampPerRow(perRow);
+    state.project.blocksPerRow = normalizePerRow(state.project.blocksPerRow);
     const seen = new Set([KVM_PANEL_ID]);
     LIST_KEYS.forEach(k => {
       const list = Array.isArray(raw[k]) ? raw[k] : [];
@@ -1126,7 +1130,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
   // к ней. Приземление годится, если оно не ближе SLOT/2 к любому соседу;
   // соседи, сдвинутые в этом же проходе, учитываются по новой позиции: model
   // ещё её не содержит. Одиночный сдвиг на клетку вёл себя как «стулья»: каждый
-  // ход novasил наложение на соседа, и за 10 проходов каскад не разряжался.
+  // ход наносил наложение на соседа, и за 10 проходов каскад не разряжался.
   function pickGapNudge(pair, nudges, model, roundKeys) {
     if (pair[0].horizontal) return null;
     for (const s of pair) {
@@ -1219,7 +1223,8 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
   // Первый проход начинает с геометрии backup. Далее сдвигаем концы совпавших
   // вертикалей; затем строгие ограничения каналов, внутренние линии обходов и,
   // только для RS-485, ортогональный отвод без сдвига конца на блоке.
-  // Из проходов с наименьшим числом наложений выбираем самый ранний.
+  // Проходы выбираются лексикографически: сначала меньше точных наложений,
+  // затем меньше близких; при равенстве побеждает самый ранний.
   function layoutWithRepair(state) {
     const opts = { nudges: new Map(), gapNudges: new Map(), edgeNudges: new Map(), hard: false };
     let best = null;
@@ -1230,7 +1235,12 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
       // трогать чертёж без нужды не хочется.
       const near = !clashes.length ? nearClashes(model.conns) : [];
       const work = clashes.length ? clashes : near;
-      if (!best || clashes.length + near.length < best.n) best = { model, n: clashes.length + near.length };
+      // Простая сумма выбрала бы хуже: проход с одним точным наложением (1+0)
+      // выиграл бы у прохода без наложений, но с двумя близкими линиями (0+2).
+      // Точное наложение нечитально всегда, близкие линии — только при плотной
+      // трассировке, поэтому точные наложения весят больше любого числа близких.
+      const better = !best || clashes.length < best.c || (clashes.length === best.c && near.length < best.n);
+      if (better) best = { model, c: clashes.length, n: near.length };
       if (!work.length) break;
       let changed = false;
       if (round < 4) work.forEach(pair => {
@@ -1250,7 +1260,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
         // что участвуют в наложении (их x совпал с линией коллизии): другой
         // конец той же связи может вести обход в соседнем зазоре. Пары без
         // обходов в наложении (прямые входы/выходы на гранях) сюда не
-        // считаем: их рассормат pickEdgeNudge после этого блока.
+        // считаем: их сдвигает pickEdgeNudge после этого блока.
         const stuckRun = pair => pair.some(s => {
           for (const app of [s.c.sApp, s.c.tApp]) {
             const ax = app.run ? app.run.ax : app.x;
@@ -1499,7 +1509,9 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
       'text;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;fontSize=12;fontColor=#6b7280;');
 
     const roomStyle = f => `rounded=1;dashed=1;dashPattern=6 4;fillColor=${f};strokeColor=#94a3b8;verticalAlign=top;align=left;spacingLeft=10;spacingTop=2;fontSize=12;fontStyle=1;fontColor=#475569;html=1;`;
-    m.rooms.forEach(r => vtx(r.id, hesc(r.name), r.x, r.y, r.w, r.h, roomStyle(r.fill)));
+    // Подпись помещения — та же обрезанная строка, что и в SVG: одна модель,
+    // оба формата. Полное имя с переносом сохраняется только у блоков.
+    m.rooms.forEach(r => vtx(r.id, hesc(r.nameText), r.x, r.y, r.w, r.h, roomStyle(r.fill)));
 
     const blockVal = (title, lines) =>
       `<b>${hesc(title)}</b><hr size="1"/>` + lines.map(l => `<div style="text-align:left;">• ${hesc(l)}</div>`).join('');

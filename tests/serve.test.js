@@ -54,6 +54,11 @@ test('сервер отвечает только GET и HEAD: остальным
   assert.equal(head.status, 200);
   assert.match(head.headers.get('content-type'), /^text\/html/);
   assert.equal(await head.text(), '', 'HEAD без тела');
+  const get = await fetch(url('/'));
+  const body = await get.text();
+  assert.equal(get.status, 200);
+  assert.equal(Number(head.headers.get('content-length')), Buffer.byteLength(body), 'HEAD сообщает размер ресурса');
+  assert.equal(Number(get.headers.get('content-length')), Buffer.byteLength(body), 'GET сообщает размер тела');
   const headMissing = await fetch(url('/missing-file'), { method: 'HEAD' });
   assert.equal(headMissing.status, 404);
   assert.equal(await headMissing.text(), '', 'HEAD на 404 без тела');

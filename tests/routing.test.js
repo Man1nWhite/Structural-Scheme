@@ -307,8 +307,8 @@ test('RS-485 между рядами делит верхнюю грань с а�
     assert.ok(rowOf(c.src.id) > rowOf(c.tgt.id), `источник ${c.src.id} ниже цели ${c.tgt.id}`);
     // Аплинки этих же шкафов тоже идут вверх: общая грань не должна слипаться.
     const up = model.conns.find(u => !u.cabLink && u.src.id === c.src.id && u.sEdge === 'top');
-    assert.ok(up, `у ${c.src.id} есть аплинг с той же грани`);
-    assert.ok(Math.abs(c.sx - up.sx) >= 2, `отвод и аплинг ${c.src.id} не совпадают по x`);
+    assert.ok(up, `у ${c.src.id} есть аплинк с той же грани`);
+    assert.ok(Math.abs(c.sx - up.sx) >= 2, `отвод и аплинк ${c.src.id} не совпадают по x`);
   });
 });
 

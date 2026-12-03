@@ -62,6 +62,7 @@ function createServer(root = ROOT) {
           if (err) { respond(404, undefined, 'Not found'); return; }
           respond(200, {
             'Content-Type': TYPES[path.extname(realFile)] || 'application/octet-stream',
+            'Content-Length': data.length,
             'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
           }, data);
         });

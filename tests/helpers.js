@@ -145,6 +145,17 @@ function layoutProblems(model) {
   model.legend.items.forEach(it => {
     if (it.x + 100 > model.legend.x + model.legend.w) problems.push(`элемент легенды «${it.name}» выходит за рамку`);
   });
+
+  // Подпись помещения с бейджем не должна выходить за помещение: бейдж рисуется
+  // шириной length*7.2+12 и зажимается по r.w-16 — если строка не влезает,
+  // fit() обязан её обрезать (тогда проверка молчит).
+  model.rooms.forEach(r => {
+    if (!r.nameText) return;
+    const badge = r.nameText.length * 7.2 + 12;
+    if (badge > r.w - 16 + 0.5) {
+      problems.push(`бейдж помещения ${r.id} шире помещения (${badge.toFixed(1)} px при ${(r.w - 16).toFixed(1)} px доступных)`);
+    }
+  });
   if (model.legend.y + model.legend.h > model.height) problems.push('легенда выходит за лист');
   if (model.notes && model.notes.y + 20 + model.notes.lines.length * 16 > model.height) problems.push('примечания выходят за лист');
   if (model.notes && model.notes.lines.some(line => line.length * 6 > model.notes.w)) problems.push('строка примечаний выходит за ширину листа');

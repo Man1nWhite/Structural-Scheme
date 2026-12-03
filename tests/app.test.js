@@ -531,8 +531,8 @@ test('удаление строки убирает элемент из табл�
 
 test('«Показывать примечания» управляет полем текста и примечаниями на схеме', async () => {
   const app = await openApp();
-  // Подпись Lbl — это span внутри label: у textarea с вернувшимся значением
-  // textContent ярлыка contaminated значением, поэтому ищем по span.
+  // Подпись Lbl — это span внутри label: значение textarea попадает в
+  // textContent всего label, поэтому ярлык ищем по span, а не по тексту label.
   const notesField = () => {
     const l = [...app.w.document.querySelectorAll('label')]
       .find(x => x.querySelector('span') && x.querySelector('span').textContent.trim() === 'Текст примечаний');
