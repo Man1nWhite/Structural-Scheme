@@ -12,6 +12,17 @@ const { build } = require('../scripts/build');
 const ORIGIN = 'http://scheme.test/';
 const PAGE = build({ dev: true });
 
+// Ожидание условия с опросом раз в 20 мс (темпом UI-тестов) до таймаута.
+// Возвращает true, если условие наступило; false — по истечении таймаута.
+const waitFor = async (predicate, timeoutMs = 10000) => {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (predicate()) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise(r => setTimeout(r, 20));
+  }
+};
+
 async function openApp({ storage, prepare } = {}) {
   const errors = [];
   const virtualConsole = new VirtualConsole();
@@ -67,8 +78,7 @@ async function openApp({ storage, prepare } = {}) {
     stored: () => JSON.parse(w.localStorage.getItem(core.STORAGE_KEY)),
   };
   const settle = () => new Promise(r => setTimeout(r, 20));
-  for (let i = 0; i < 500 && !app.svg(); i++) await settle();
-  assert.ok(app.svg(), 'приложение отрисовало схему');
+  assert.ok(await waitFor(() => app.svg()), 'приложение отрисовало схему');
   return app;
 }
 
@@ -184,15 +194,14 @@ test('проект сохраняется в файл и открывается 
   Object.defineProperty(input, 'files', { value: [file], configurable: true });
   input.dispatchEvent(new app.w.Event('change', { bubbles: true }));
   // Опрос с запасом: под параллельной нагрузкой чтение файла может занять дольше.
-  for (let i = 0; i < 300 && !app.svgTexts().includes('Из файла'); i++) await new Promise(r => setTimeout(r, 20));
-  assert.ok(app.svgTexts().includes('Из файла'));
+  assert.ok(await waitFor(() => app.svgTexts().includes('Из файла')), 'проект открыт из файла');
   assert.ok(!app.svgTexts().includes('Шкаф ША-02'));
   assert.equal(app.stored().project.title, 'Из файла');
 
   const bad = new app.w.File(['{"format":"other"}'], 'bad.json');
   Object.defineProperty(input, 'files', { value: [bad], configurable: true });
   input.dispatchEvent(new app.w.Event('change', { bubbles: true }));
-  for (let i = 0; i < 300 && !app.dialogs.alerts.length; i++) await new Promise(r => setTimeout(r, 20));
+  assert.ok(await waitFor(() => app.dialogs.alerts.length), 'сообщение об ошибке показано');
   assert.match(app.dialogs.alerts[0], /не является проектом/);
   assert.ok(app.svgTexts().includes('Из файла'), 'текущий проект не потерян');
   app.w.close();
@@ -308,8 +317,7 @@ test('открытие проекта из файла убирает банне�
   Object.defineProperty(input, 'files', { value: [file], configurable: true });
   input.dispatchEvent(new app.w.Event('change', { bubbles: true }));
   // Опрос с запасом: под параллельной нагрузкой чтение файла может занять дольше.
-  for (let i = 0; i < 300 && !app.svgTexts().includes('Из файла'); i++) await new Promise(r => setTimeout(r, 20));
-  assert.ok(app.svgTexts().includes('Из файла'));
+  assert.ok(await waitFor(() => app.svgTexts().includes('Из файла')), 'проект открыт из файла');
   assert.equal(app.$('[data-testid="storage-notice"]'), null, 'баннер скрыт после открытия проекта');
   assert.equal(app.w.localStorage.getItem(core.STORAGE_BACKUP_KEY), '{oops', 'копия старых данных не удалена');
   assert.equal(app.stored().project.title, 'Из файла', 'автосохранение записало новый проект');
@@ -346,7 +354,7 @@ for (const [label, type, ext] of [['⬇ PNG', 'image/png', '.png'], ['⬇ JPG', 
       };
     } });
     await app.click(app.button(label));
-    await new Promise(r => setTimeout(r, 20));
+    assert.ok(await waitFor(() => app.downloads.length === 1 || app.dialogs.alerts.length), 'экспорт завершился');
     assert.deepEqual(app.dialogs.alerts, [], 'ошибок при экспорте нет');
     assert.equal(app.downloads.length, 1);
     // Размеры холста — модель, умноженная на масштаб rasterScale (предел стороны
@@ -381,7 +389,7 @@ for (const kind of ['нет контекста', 'исключение до toBl
       };
     } });
     await app.click(app.button('⬇ PNG'));
-    await new Promise(r => setTimeout(r, 20));
+    assert.ok(await waitFor(() => app.dialogs.alerts.length === 1), 'сообщение об ошибке показано');
     assert.equal(app.dialogs.alerts.length, 1);
     assert.match(app.dialogs.alerts[0], /Не удалось сохранить PNG/);
     assert.equal(app.downloads.length, 0);
@@ -409,17 +417,20 @@ test('поля количеств не сохраняют отрицательн
 test('«Блоков в одном ряду» зажимается при потере фокуса, во время правки пустая строка допустима', async () => {
   const app = await openApp();
   const input = app.field('Блоков в одном ряду');
-  const blur = async () => { input.dispatchEvent(new app.w.Event('focusout', { bubbles: true })); await new Promise(r => setTimeout(r, 20)); };
+  const blur = async (expect) => {
+    input.dispatchEvent(new app.w.Event('focusout', { bubbles: true }));
+    assert.ok(await waitFor(() => input.value === expect), `значение после потери фокуса: ${expect}`);
+  };
   await app.type(input, '99');
   assert.equal(input.value, '99', 'во время правки значение не зажимается');
-  await blur();
+  await blur('12');
   assert.equal(input.value, '12', 'свыше предела зажимается до PER_ROW_MAX');
   await app.type(input, '0');
-  await blur();
+  await blur('1');
   assert.equal(input.value, '1', 'ниже предела зажимается до 1');
   await app.type(input, '');
   assert.equal(input.value, '', 'пустая строка во время правки допустима');
-  await blur();
+  await blur('1');
   assert.equal(input.value, '1', 'пустое значение после фокуса становится 1');
   assert.equal(app.stored().project.blocksPerRow, '1', 'в браузере сохраняется зажатое значение');
   assert.deepEqual(app.errors, []);
@@ -483,6 +494,85 @@ test('пустые списки целей показывают поясняющ
     'заглушка «— нет сетевых шкафов —» в шкафах автоматики');
   assert.deepEqual(app2.errors, []);
   app2.w.close();
+});
+
+test('удаление строки убирает элемент из таблицы, проекта и схемы', async () => {
+  const app = await openApp();
+  const dels = () => app.$$('button[aria-label$=": Удалить"]');
+
+  // Операторная: в демо-проекте четыре АРМ/устройства.
+  await app.tab('Операторная');
+  assert.equal(dels().length, 4);
+  assert.ok(app.svgTexts().includes('АРМ оператора №1'));
+  await app.click(dels()[0]);
+  assert.equal(dels().length, 3, 'строка убрана из таблицы');
+  assert.equal(app.stored().opItems.length, 3, 'строка убрана из проекта');
+  assert.ok(!app.svgTexts().includes('АРМ оператора №1'), 'блок ушёл со схемы');
+
+  // Серверная: сначала стойка, затем сетевой шкаф.
+  await app.tab('Серверная');
+  assert.equal(dels().length, 2);
+  await app.click(dels()[0]);
+  assert.equal(app.stored().racks.length, 0);
+  assert.equal(dels().length, 1);
+  await app.click(dels()[0]);
+  assert.equal(app.stored().netCabs.length, 0);
+  assert.equal(dels().length, 0, 'все строки удалены');
+
+  // Шкафы автоматики.
+  await app.tab('Шкафы автоматики');
+  assert.equal(dels().length, 3);
+  await app.click(dels()[1]);
+  assert.equal(app.stored().autoCabs.length, 2);
+  assert.ok(!app.svgTexts().includes('Шкаф ША-02'), 'шкаф ушёл со схемы');
+  assert.deepEqual(app.errors, []);
+  app.w.close();
+});
+
+test('«Показывать примечания» управляет полем текста и примечаниями на схеме', async () => {
+  const app = await openApp();
+  // Подпись Lbl — это span внутри label: у textarea с вернувшимся значением
+  // textContent ярлыка contaminated значением, поэтому ищем по span.
+  const notesField = () => {
+    const l = [...app.w.document.querySelectorAll('label')]
+      .find(x => x.querySelector('span') && x.querySelector('span').textContent.trim() === 'Текст примечаний');
+    return l ? l.querySelector('textarea') : null;
+  };
+  // В демо-проекте примечания включены, но текст пуст: поле есть, примечаний на схеме нет.
+  assert.ok(notesField(), 'поле текста видно при включённом показе');
+  assert.ok(!app.svgTexts().includes('Примечания:'), 'без текста примечаний на схеме нет');
+  await app.type(notesField(), 'Кабели проложить в лотках.');
+  assert.ok(app.svgTexts().includes('Кабели проложить в лотках.'), 'примечание на схеме');
+  await app.click(app.field('Показывать примечания'));
+  assert.equal(notesField(), null, 'поле скрыто при выключенном показе');
+  assert.ok(!app.svgTexts().some(t => t.includes('Кабели проложить')), 'примечание убрано со схемы');
+  assert.equal(app.stored().project.showNotes, false);
+  await app.click(app.field('Показывать примечания'));
+  assert.ok(notesField(), 'поле вернулось');
+  assert.equal(app.stored().project.notesText, 'Кабели проложить в лотках.', 'текст примечания сохранён');
+  assert.ok(app.svgTexts().includes('Кабели проложить в лотках.'), 'примечание снова на схеме');
+  assert.deepEqual(app.errors, []);
+  app.w.close();
+});
+
+test('подсказка про KVM-стойку видна, пока щит КВМ выключен', async () => {
+  const app = await openApp();
+  const hint = () => [...app.w.document.querySelectorAll('p')].find(p => p.textContent.includes('Линия KVM от стойки'));
+  // Демо-проект: у стойки включён KVM, щит КВМ выключен.
+  await app.tab('Серверная');
+  assert.ok(hint(), 'KVM-стойка при выключенном щите: подсказка на месте');
+  const rackKvm = () => app.$('input[aria-label$=": KVM"]');
+  await app.click(rackKvm());
+  assert.ok(!hint(), 'KVM со стойки снят: подсказки нет');
+  await app.click(rackKvm());
+  assert.ok(hint(), 'KVM снова включён: подсказка вернулась');
+  // Щит КВМ на вкладке «Операторная» делает подсказку не нужной.
+  await app.tab('Операторная');
+  await app.click(app.$$('input[type="checkbox"]')[0]);
+  await app.tab('Серверная');
+  assert.ok(!hint(), 'щит КВМ включён: подсказка не нужна');
+  assert.deepEqual(app.errors, []);
+  app.w.close();
 });
 
 test('поля проекта связаны с подписями, а поля строк имеют доступные имена', async () => {
