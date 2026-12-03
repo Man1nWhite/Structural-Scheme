@@ -51,13 +51,29 @@ test('vendor/ совпадает с версиями из package.json', () => {
   }
 });
 
-test('src/styles.css собран из актуальных классов (npm run build:css)', () => {
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'scheme-css-')), 'styles.css');
+test('src/styles.css собран из актуальных классов (npm run build:css)', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scheme-css-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, 'styles.css');
   execFileSync(process.execPath, [
     path.join(ROOT, 'node_modules', 'tailwindcss', 'lib', 'cli.js'),
     '-c', 'tailwind.config.js', '-i', 'src/tailwind.css', '-o', out, '--minify',
   ], { cwd: ROOT, stdio: 'pipe' });
   assert.equal(read('src/styles.css'), fs.readFileSync(out, 'utf8'), 'src/styles.css устарел — выполните npm run build:css');
+});
+
+test('все встроенные скрипты index.html — валидный JavaScript', () => {
+  // Экранирование «</script» и «<!--» в inlineCode не должно ломать синтаксис:
+  // каждый <script> собранной страницы компилируется как есть.
+  const vm = require('node:vm');
+  const { JSDOM } = require('jsdom');
+  const doc = new JSDOM(read(OUT)).window.document;
+  const scripts = [...doc.querySelectorAll('script')];
+  assert.equal(scripts.length, 5, 'react, react-dom, htm, core, app');
+  scripts.forEach((s, i) => {
+    assert.ok(s.textContent.trim(), `скрипт ${i + 1} непустой`);
+    assert.doesNotThrow(() => new vm.Script(s.textContent), `скрипт ${i + 1} компилируется без ошибок`);
+  });
 });
 
 test('встроенный код не закрывает <script> раньше времени', () => {

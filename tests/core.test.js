@@ -88,6 +88,22 @@ test('rasterScale укладывает картинку в предел canvas �
   assert.ok(core.rasterScale(1e6, 1e6) > 0, 'огромный лист всё равно даёт положительный масштаб');
 });
 
+test('rasterScale ограничивает сторону картинки пределом 16384 px', () => {
+  assert.equal(core.RASTER_MAX_DIM, 16384, 'предел стороны canvas экспортируется из core');
+  for (const [w, h] of [[880, 25000], [25000, 880]]) {
+    const s = core.rasterScale(w, h);
+    assert.ok(s > 0 && Number.isFinite(s), `масштаб для ${w}×${h} положителен и конечен`);
+    assert.ok(Math.round(w * s) <= core.RASTER_MAX_DIM && Math.round(h * s) <= core.RASTER_MAX_DIM,
+      `стороны листа ${w}×${h} не превышают предела canvas`);
+    assert.ok(w * s * h * s <= core.RASTER_MAX_PIXELS + 1, 'площадь не превышает предела');
+  }
+  // Вырожденные размеры не должны давать ноль, NaN или бесконечность.
+  for (const [w, h] of [[0, 0], [Infinity, 500], [500, NaN]]) {
+    const s = core.rasterScale(w, h);
+    assert.ok(s > 0 && Number.isFinite(s), `rasterScale(${w}, ${h}) положителен и конечен`);
+  }
+});
+
 test('toCount ограничивает количества и возвращает запасное значение для мусора', () => {
   assert.equal(core.toCount('-3'), 0);
   assert.equal(core.toCount('2.7'), 2);

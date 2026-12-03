@@ -68,6 +68,31 @@ test('загруженный проект сразу строится', () => {
   assert.equal(m.conns.length, 0, 'без серверной связь некуда вести');
 });
 
+test('перечислимые поля принимают только известные значения, остальное — по умолчанию', () => {
+  const bad = ['Wi-Fi', '', 'toString', 'constructor', '__proto__', 'DI', 'Витая пара '];
+  for (const v of bad) {
+    const s = core.normalizeState({
+      opItems: [{ id: 'o1', type: v, link: v }],
+      autoCabs: [{ id: 'a1', uplink: v }],
+    });
+    assert.equal(s.opItems[0].type, core.ITEM_DEFAULTS.opItems.type, `type «${v}» заменено`);
+    assert.equal(s.opItems[0].link, core.ITEM_DEFAULTS.opItems.link, `link «${v}» заменено`);
+    assert.equal(s.autoCabs[0].uplink, core.ITEM_DEFAULTS.autoCabs.uplink, `uplink «${v}» заменено`);
+    assert.deepEqual(core.parseState(core.serializeState(s)), s, `round-trip устойчив для «${v}»`);
+  }
+  // Известные значения сохраняются, включая «Без связи».
+  const ok = core.normalizeState({
+    opItems: [{ type: 'Принтер', link: 'Оптика' }, { type: 'Панель управления', link: 'KVM' }],
+    autoCabs: [{ uplink: core.UPLINK_NONE }, { uplink: 'Оптика' }],
+  });
+  assert.equal(ok.opItems[0].type, 'Принтер');
+  assert.equal(ok.opItems[0].link, 'Оптика');
+  assert.equal(ok.opItems[1].type, 'Панель управления');
+  assert.equal(ok.opItems[1].link, 'KVM');
+  assert.equal(ok.autoCabs[0].uplink, core.UPLINK_NONE);
+  assert.equal(ok.autoCabs[1].uplink, 'Оптика');
+});
+
 test('количества из чужого файла — целые неотрицательные числа', () => {
   const s = core.normalizeState({
     racks: [{ servers: -3 }, { servers: 'abc' }, { servers: '' }],
@@ -83,4 +108,19 @@ test('количества из чужого файла — целые неот�
   assert.equal(s.autoCabs[0].aiN, '', 'пустое количество сигнала остаётся скрытым');
   assert.equal(s.autoCabs[0].ctrls, 0);
   assert.deepEqual(core.parseState(core.serializeState(s)), s, 'нормализованные значения переживают сохранение');
+});
+
+test('serializeState зажимает blocksPerRow «грязного» состояния', () => {
+  // Файл и автосохранение не должны получать недопустимое значение, даже если
+  // поле ввода было отредактировано в мусор (зажим на onBlur — в интерфейсе).
+  const state = core.createDefaultState();
+  for (const [raw, expected] of [['999', '12'], ['0', '1'], ['', 1], ['abc', 1], [-3, 1], [4, 4], ['7', '7']]) {
+    state.project.blocksPerRow = raw;
+    const out = JSON.parse(core.serializeState(state));
+    assert.equal(out.project.blocksPerRow, expected, `blocksPerRow ${JSON.stringify(raw)}`);
+  }
+  // Сохранение-загрузка — неподвижная точка: повторная нормализация ничего не меняет.
+  state.project.blocksPerRow = '99';
+  const once = core.parseState(core.serializeState(state));
+  assert.deepEqual(core.parseState(core.serializeState(once)), once);
 });

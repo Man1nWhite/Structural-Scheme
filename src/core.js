@@ -13,7 +13,11 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const COLORS = {
+  // Словари цветов — с пустым прототипом: строка «toString» или «constructor» из
+  // чужого файла не должна находиться как свойство Object.prototype и попадать
+  // в разметку вместо цвета. Неизвестное имя цвета даёт undefined, и вызывающий
+  // код подставляет запасное значение.
+  const COLORS = Object.assign(Object.create(null), {
     'Витая пара': '#2563eb',
     'Оптика': '#f97316',
     'KVM': '#6b7280',
@@ -22,8 +26,8 @@
     'DO': '#7c3aed',
     'AI': '#db2777',
     'AO': '#a16207',
-  };
-  const NAME_BY_COLOR = {};
+  });
+  const NAME_BY_COLOR = Object.assign(Object.create(null), {});
   Object.keys(COLORS).forEach(k => { NAME_BY_COLOR[COLORS[k]] = k; });
 
   const OP_TYPES = ['АРМ', 'Принтер', 'Панель управления'];
@@ -75,6 +79,13 @@
   const clampPerRow = (value) => {
     const n = Math.floor(Number(value));
     return Number.isFinite(n) ? Math.min(PER_ROW_MAX, Math.max(1, n)) : 1;
+  };
+  // Зажатое «блоков в ряду» в формате поля ввода: числовая строка остаётся
+  // строкой, остальное — число. Общий для serializeState и normalizeState,
+  // чтобы формат не разъезжался между сохранением и загрузкой.
+  const normalizePerRow = (value) => {
+    const wasNumber = typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value));
+    return wasNumber ? String(clampPerRow(value)) : clampPerRow(value);
   };
   // Количества оборудования и сигналов — целые неотрицательные числа.
   // Пустое количество сигнала обрабатывается отдельно в normalizeState.
@@ -128,9 +139,14 @@
   // площади, и вместо картинки приходит пустой результат. Считаем масштаб заранее.
   const RASTER_SCALE = 2;          // обычный масштаб вывода — для чёткости линий
   const RASTER_MAX_PIXELS = 16e6;  // предел площади canvas (учитывает лимиты браузеров)
+  const RASTER_MAX_DIM = 16384;    // предел стороны canvas: у части браузеров 16384 px
   const rasterScale = (width, height) => {
-    const fit = Math.sqrt(RASTER_MAX_PIXELS / Math.max(1, width * height));
-    return Math.max(0.1, Math.min(RASTER_SCALE, fit));
+    const w = Math.max(1, width), h = Math.max(1, height);
+    const fitArea = Math.sqrt(RASTER_MAX_PIXELS / (w * h));
+    const s = Math.min(RASTER_SCALE, fitArea, RASTER_MAX_DIM / Math.max(w, h));
+    // Для вырожденных размеров (Infinity/NaN) результат остаётся положительным
+    // и конечным: canvas всё равно получится (хоть и крошечным), а не 0×0.
+    return s > 0 && Number.isFinite(s) ? s : 1e-6;
   };
 
   // ---------- Геометрия ----------
@@ -234,12 +250,24 @@
   const STORAGE_BACKUP_KEY = STORAGE_KEY + ':unreadable';
 
   function serializeState(state) {
-    const out = { format: FORMAT, version: FORMAT_VERSION, project: state.project };
+    // blocksPerRow записывается зажатым: даже если поле ввода отредактировано
+    // в мусор, файл не получит недопустимое значение (лист не растянется,
+    // PNG не выйдет за пределы canvas). Формат задаёт normalizePerRow —
+    // тот же, что при загрузке.
+    const perRow = state.project.blocksPerRow;
+    const project = { ...state.project, blocksPerRow: normalizePerRow(perRow) };
+    const out = { format: FORMAT, version: FORMAT_VERSION, project };
     LIST_KEYS.forEach(k => { out[k] = state[k]; });
     return JSON.stringify(out, null, 2);
   }
 
   const isPlainObject = v => v != null && typeof v === 'object' && !Array.isArray(v);
+  // Перечислимые поля принимают только известные значения: чужой файл может
+  // принести «Wi-Fi», пустую строку или «toString» вместо типа связи.
+  const ENUM_FIELDS = {
+    opItems: { type: OP_TYPES, link: OP_LINKS },
+    autoCabs: { uplink: AUTO_UPLINK_OPTIONS },
+  };
   // Берёт из src только известные поля с подходящим типом, остальное — из defaults.
   function pickKnown(src, defaults) {
     const out = { ...defaults };
@@ -263,9 +291,7 @@
     }
     const state = { project: pickKnown(raw.project, PROJECT_DEFAULTS) };
     // Из поля ввода число приходит строкой: сохраняем строку, если в ней было число.
-    const perRow = state.project.blocksPerRow;
-    const wasNumber = typeof perRow === 'string' && perRow.trim() !== '' && Number.isFinite(Number(perRow));
-    state.project.blocksPerRow = wasNumber ? String(clampPerRow(perRow)) : clampPerRow(perRow);
+    state.project.blocksPerRow = normalizePerRow(state.project.blocksPerRow);
     const seen = new Set([KVM_PANEL_ID]);
     LIST_KEYS.forEach(k => {
       const list = Array.isArray(raw[k]) ? raw[k] : [];
@@ -278,6 +304,10 @@
           if (typeof d === 'number' && !(k === 'autoCabs' && ['diN', 'doN', 'aiN', 'aoN'].includes(f) && it[f] === '')) {
             it[f] = toCount(it[f], d);
           }
+        });
+        // Неизвестное значение перечислимого поля заменяется значением по умолчанию.
+        Object.keys(ENUM_FIELDS[k] || {}).forEach(f => {
+          if (!ENUM_FIELDS[k][f].includes(it[f])) it[f] = ITEM_DEFAULTS[k][f];
         });
         if (!it.id || seen.has(it.id)) it.id = uid();
         seen.add(it.id);
@@ -325,43 +355,73 @@
     const n = hs.length;
     hs.forEach(h => { h.track = -1; });
     if (!n) return 0;
+    // Прямые и обратные смежности: soft[i] — кто должен пойти выше при
+    // установке i; softRev[j] — для кого j является причиной подняться.
+    // Обратные списки позволяют поддерживать счётчики «сколько ещё ждут»
+    // за O(1) на установку вместо обхода множеств на каждом шаге. Обратные
+    // списки — множества: одно и то же ребро может появиться и по правилу
+    // верхних, и по правилу нижних точек, а счётчик не должен уменьшиться дважды.
     const soft = hs.map(() => new Set()), must = hs.map(() => new Set());
+    const softRev = hs.map(() => new Set()), mustRev = hs.map(() => new Set());
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
       if (i === j) continue;
       const A = hs[i], B = hs[j], inside = x => x > A.x1 && x < A.x2;
-      if (B.top.some(inside)) soft[i].add(j);
-      if (B.bot.some(inside)) soft[j].add(i);
+      if (B.top.some(inside)) { soft[i].add(j); softRev[j].add(i); }
+      if (B.bot.some(inside)) { soft[j].add(i); softRev[i].add(j); }
       // Встречные вертикали на конце пролёта: уходящая вверх линия должна
       // быть выше приходящей снизу, иначе их участки у грани совпадут.
-      if (hard && A.bot.some(x => B.top.some(y => Math.abs(x - y) < 0.5))) must[i].add(j);
+      if (hard && A.bot.some(x => B.top.some(y => Math.abs(x - y) < 0.5))) {
+        must[i].add(j); mustRev[j].add(i);
+      }
     }
-    const span = i => hs[i].x2 - hs[i].x1;
-    const waiting = (set, placed) => { let count = 0; set.forEach(j => { if (!placed[j]) count++; }); return count; };
-    const before = (a, b) => {
-      for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k] < b[k];
-      return false;
-    };
+    const spans = hs.map(h => h.x2 - h.x1);
     const run = (sign) => {
       const track = new Array(n).fill(-1), placed = new Array(n).fill(false);
+      // Сколько ещё не установлено членов каждого множества: при установке
+      // линии уменьшаем счётчики всех, кто её ждёт (обратные списки).
+      const mustWait = must.map(s => s.size), softWait = soft.map(s => s.size);
+      // По трекy — отрезки [x1, x2+4] установленных линий: занятость трека
+      // проверяется без обхода всех n линий.
+      const byTrack = [];
       for (let s = 0; s < n; s++) {
-        let best = -1, bestKey = null;
+        // Следующая линия: лексикографический порядок [mustWait, softWait,
+        // sign*span, индекс]. Сравнение поэлементное, без массива ключа, —
+        // порядок идентичен старому (при равенстве побеждает меньший индекс).
+        let best = -1, bw1 = 0, bw2 = 0, bsp = 0;
         for (let i = 0; i < n; i++) {
           if (placed[i]) continue;
-          const key = [waiting(must[i], placed), waiting(soft[i], placed), sign * span(i)];
-          if (best < 0 || before(key, bestKey)) { best = i; bestKey = key; }
+          const w1 = mustWait[i], w2 = softWait[i], sp = sign * spans[i];
+          if (best < 0 || w1 < bw1 || (w1 === bw1 && (w2 < bw2 || (w2 === bw2 && sp < bsp)))) {
+            best = i; bw1 = w1; bw2 = w2; bsp = sp;
+          }
         }
         placed[best] = true;
+        mustRev[best].forEach(i => { mustWait[i]--; });
+        softRev[best].forEach(i => { softWait[i]--; });
         let t = 0;
         const raise = j => { if (track[j] >= 0) t = Math.max(t, track[j] + 1); };
         soft[best].forEach(raise); must[best].forEach(raise);
         const h = hs[best];
-        const busy = tt => hs.some((o, k) => k !== best && track[k] === tt && !(o.x2 + 4 < h.x1 || o.x1 > h.x2 + 4));
-        while (busy(t)) t++;
+        const lo = h.x1, hi = h.x2 + 4;
+        for (;;) {
+          const list = byTrack[t];
+          let free = true;
+          if (list) for (let k = 0; k < list.length; k++) {
+            if (!(list[k][1] < lo || list[k][0] > hi)) { free = false; break; }
+          }
+          if (free) break;
+          t++;
+        }
         track[best] = t;
+        (byTrack[t] = byTrack[t] || []).push([lo, hi]);
       }
       return { track, tracks: Math.max(...track) + 1 };
     };
-    const a = run(1), b = run(-1), best = b.tracks < a.tracks ? b : a;
+    const a = run(1);
+    // Если первое направление уместилось в одну дорожку, второе не может быть
+    // лучше (у любого раскладки не меньше одной дорожки) — второй проход не нужен.
+    const b = a.tracks > 1 ? run(-1) : a;
+    const best = b.tracks < a.tracks ? b : a;
     hs.forEach((h, i) => { h.track = best.track[i]; });
     return best.tracks;
   }
@@ -434,8 +494,17 @@
     });
     const titleLines = wrapText(project.title, (width - 2 * MARGIN) / 10.8);
     const subtitleLines = wrapText(project.subtitle, (width - 2 * MARGIN) / 7.2);
-    const titleH = 58 + Math.max(0, titleLines.length - 1) * 22 +
-      (subtitleLines.length ? 24 + (subtitleLines.length - 1) * 16 : 0);
+    // Позиции и высота шапки считаются один раз, в модели: SVG и Draw.io берут
+    // уже готовые значения и рисуют одно и то же. Без заголовка подзаголовок
+    // поднимается к верхней кромке; если нет и того и другого, шапка схлопывается
+    // до поля листа. При наличии заголовка координаты не меняются (backup).
+    const titleY = 30; // базовая линия первой строки заголовка (SVG)
+    const subtitleY = titleLines.length ? 52 + (titleLines.length - 1) * 22 : 28;
+    const titleH = !titleLines.length && !subtitleLines.length ? MARGIN
+      : titleLines.length
+        ? 58 + Math.max(0, titleLines.length - 1) * 22 +
+          (subtitleLines.length ? 24 + (subtitleLines.length - 1) * 16 : 0)
+        : 40 + Math.max(0, subtitleLines.length - 1) * 16;
     const blk = Object.create(null);
     levels.forEach(L => L.blocks.forEach(b => { blk[b.id] = b; }));
     const cx = b => b.x + b.w / 2;
@@ -582,8 +651,18 @@
 
     let needGap = 0;
     levels.forEach(L => Object.values(L.gapRuns).forEach(runs => {
-      const extra = opts.gapNudges ? Math.max(0, ...runs.map(r => Math.abs(opts.gapNudges.get(r.key) || 0))) : 0;
-      needGap = Math.max(needGap, 2 * SLOT_M + (runs.length - 1) * SLOT + extra);
+      // Ширина зазора считается по фактическим позициям вертикалей: сдвиги
+      // обходов уже учтены. L-вертикали нумеруются от левой стенки зазора,
+      // R-вертикали — от правой (порядок как в assignSlots); maxL/maxR —
+      // самые дальние отступы сторон. Если есть обе стороны, дальняя L-линия
+      // и дальняя R-линия обязаны разойтись на SLOT; без сдвигов формула
+      // совпадает с прежней 2*SLOT_M + (runs.length-1)*SLOT.
+      const off = r => (opts.gapNudges && opts.gapNudges.get(r.key)) || 0;
+      const Ls = runs.filter(r => r.side === 'L').sort((a, b) => a.len - b.len || a.px - b.px);
+      const Rs = runs.filter(r => r.side === 'R').sort((a, b) => a.len - b.len || b.px - a.px);
+      const maxOf = (list, sgn) => Math.max(0, ...list.map((r, i) => SLOT_M + i * SLOT + sgn * off(r)));
+      const maxL = maxOf(Ls, 1), maxR = maxOf(Rs, -1);
+      needGap = Math.max(needGap, Ls.length && Rs.length ? maxL + maxR + SLOT : Math.max(maxL, maxR) + SLOT_M);
     }));
 
     // ---- горизонтальные участки → полосы ----
@@ -661,7 +740,7 @@
       };
     });
 
-    return { width, titleH, titleLines, subtitleLines, LV, levels, conns, C1, C2, blk, ext, needGap, bottom: y };
+    return { width, titleH, titleY, subtitleY, titleLines, subtitleLines, LV, levels, conns, C1, C2, blk, ext, needGap, gapx: GAPX, bottom: y };
   }
 
   const connKey = c => JSON.stringify([c.src.id, c.tgt.id]);
@@ -686,6 +765,31 @@
     }
     return out;
   }
+  // Оракул чертежа внутри core: близкие параллельные линии, не совпадающие
+  // отрезки (ремонт трассировки видит их наравне с точными наложениями).
+  // Порог совпадает с оракулом (tests/helpers.js): параллельные линии ближе
+  // 1.5 px сливаются визуально при обводке 1.7 px.
+  const NEAR = 1.5;
+  function nearClashes(conns) {
+    const segs = [];
+    conns.forEach(c => c.pts.forEach((p, k) => {
+      const q = c.pts[k + 1];
+      if (!q || Math.hypot(p[0] - q[0], p[1] - q[1]) <= 0.01) return;
+      const horizontal = Math.abs(p[1] - q[1]) < 0.01;
+      segs.push({ c, k, horizontal, fixed: horizontal ? p[1] : p[0],
+        lo: horizontal ? Math.min(p[0], q[0]) : Math.min(p[1], q[1]),
+        hi: horizontal ? Math.max(p[0], q[0]) : Math.max(p[1], q[1]) });
+    }));
+    const out = [];
+    for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) {
+      const A = segs[i], B = segs[j];
+      if (A.c === B.c || A.horizontal !== B.horizontal) continue;
+      const d = Math.abs(A.fixed - B.fixed);
+      if (d >= NEAR || d < 0.05) continue;
+      if (Math.min(A.hi, B.hi) - Math.max(A.lo, B.lo) > 1.5) out.push([A, B]);
+    }
+    return out;
+  }
   const NUDGE = EXIT_STEP / 2;
   function pickNudge(pair, nudges) {
     if (pair[0].horizontal) return null;
@@ -701,13 +805,52 @@
     return ends.find(e => e.last) || ends[0] || null;
   }
   // Обходы разных уровней могут попасть в одну линию даже после разноса концов.
-  function pickGapNudge(pair, nudges) {
+  // Сдвиг ищем перебором свободных клеток того же зазора: сначала вглубь, клетка
+  // за клеткой до самой дальней стенки, затем к своей стенке, но не ближе SLOT/2
+  // к ней. Приземление годится, если оно не ближе SLOT/2 к любому соседу;
+  // соседи, сдвинутые в этом же проходе, учитываются по новой позиции: model
+  // ещё её не содержит. Одиночный сдвиг на клетку вёл себя как «стулья»: каждый
+  // ход наносил наложение на соседа, и за 10 проходов каскад не разряжался.
+  function pickGapNudge(pair, nudges, model, roundKeys) {
     if (pair[0].horizontal) return null;
     for (const s of pair) {
       for (const [app, side] of [[s.c.sApp, 'out'], [s.c.tApp, 'in']]) {
         if (!app.run || Math.abs(app.run.ax - s.fixed) >= 0.05) continue;
-        const key = connKey(s.c) + '|' + side;
-        if (!nudges.has(key)) return { key, dx: (app.run.side === 'L' ? 1 : -1) * SLOT };
+        const key = app.run.key;
+        if (nudges.has(key)) continue;
+        // Уровень и соседи этого зазора: обходы разных уровней делят одни и
+        // те же x, но не видят друг друга — каждый уровень разбирает свой зазор.
+        let lvl = null, siblings = null;
+        for (const L of model.levels) {
+          const list = L.gapRuns[app.run.g];
+          if (list && list.some(r => r.key === key)) { lvl = L; siblings = list; break; }
+        }
+        if (!siblings) continue;
+        // Позиция соседа: сдвиги этого же прохода — по новой позиции.
+        const posOf = o => o.ax + (roundKeys && roundKeys.has(o.key) ? nudges.get(o.key) : 0);
+        const free = x => siblings.every(o => o === app.run || Math.abs(x - posOf(o)) >= SLOT / 2);
+        const dir = app.run.side === 'L' ? 1 : -1;
+        // Стенки зазора: левая = правый край блока колонки g-1, правая = левый
+        // край блока колонки g. Обход обязан остаться между ними (SLOT/2 запаса).
+        const gl = lvl.startX + app.run.g * (BW + model.gapx) - model.gapx;
+        const wallLo = gl + SLOT / 2, wallHi = gl + model.gapx - SLOT / 2;
+        // Номер клетки обхода в своей лестнице — порядок как в assignSlots.
+        const list = siblings.filter(r => r.side === app.run.side)
+          .sort((a, b) => a.len - b.len || (dir === 1 ? a.px - b.px : b.px - a.px));
+        const i = Math.max(0, list.findIndex(r => r.key === key));
+        for (let k = 1; ; k++) {
+          const dx = dir * k * SLOT;
+          const x = app.run.ax + dx;
+          if (dir === 1 ? x > wallHi : x < wallLo) break;
+          if (free(x)) return { key, dx };
+        }
+        // К своей стенке: клетка i стоит на SLOT_M + i*SLOT от неё, сдвиг к
+        // стенке уменьшает этот отступ на |dx|; ближе SLOT/2 — нельзя.
+        for (const k of [1, 2]) {
+          if (SLOT_M + i * SLOT - k * SLOT < SLOT / 2) continue;
+          const x = app.run.ax - dir * k * SLOT;
+          if (free(x)) return { key, dx: -dir * k * SLOT };
+        }
       }
     }
     return null;
@@ -722,46 +865,101 @@
         if (nudges.has(key)) continue;
         const otherX = side === 'out' ? s.c.tx : s.c.sx;
         const b = side === 'out' ? s.c.src : s.c.tgt;
-        const dx = (otherX < edgeX ? -1 : 1) * NUDGE;
-        if (edgeX + dx > b.x + 6 && edgeX + dx < b.x + b.w - 6) return { key, dx };
+        const wanted = otherX < edgeX ? -1 : 1;
+        // Рядом со стрелками сигнала отвод обязан оставаться в свободном поле
+        // грани: 'out' — правее последней стрелки, 'in' — левее первой. Если
+        // ±NUDGE не влезает, пробуем противоположную сторону и меньший отход.
+        const edge = side === 'out' ? s.c.sEdge : s.c.tEdge;
+        const e = cabEdge(b);
+        const atSignals = e.hasSignals && edge === 'bottom';
+        if (!atSignals) {
+          const dx = wanted * NUDGE;
+          if (edgeX + dx > b.x + 6 && edgeX + dx < b.x + b.w - 6) return { key, dx };
+          continue;
+        }
+        const lo = side === 'out' ? e.last + 5 : b.x + 4;
+        const hi = side === 'out' ? b.x + b.w - 4 : e.first - 5;
+        for (const dx of [wanted * NUDGE, -wanted * NUDGE, wanted * 6, -wanted * 6, wanted * 4, -wanted * 4]) {
+          const x = edgeX + dx;
+          if (x > lo && x < hi) return { key, dx };
+        }
       }
     }
     return null;
   }
   function fitGap(state, opts) {
-    let model, gapx = GAP_MIN;
+    // Принудительное расширение (застрявшие обходы): зазор должен быть шире
+    // не только стартовой клетки, но и рассчитанной needGap — иначе ремонт
+    // не может разрядить полный зазор.
+    const bump = (opts.gapBump || 0) * SLOT;
+    let model, gapx = GAP_MIN + bump;
     for (let i = 0; i < 4; i++) {
       model = layout(state, gapx, opts);
-      if (model.needGap <= gapx) break;
-      gapx = model.needGap;
+      if (model.needGap + bump <= gapx) break;
+      gapx = model.needGap + bump;
     }
     return model;
   }
   // Первый проход начинает с геометрии backup. Далее сдвигаем концы совпавших
   // вертикалей; затем строгие ограничения каналов, внутренние линии обходов и,
   // только для RS-485, ортогональный отвод без сдвига конца на блоке.
-  // Из проходов с наименьшим числом наложений выбираем самый ранний.
+  // Проходы выбираются лексикографически: сначала меньше точных наложений,
+  // затем меньше близких; при равенстве побеждает самый ранний.
   function layoutWithRepair(state) {
     const opts = { nudges: new Map(), gapNudges: new Map(), edgeNudges: new Map(), hard: false };
     let best = null;
     for (let round = 0; round < 10; round++) {
       const model = fitGap(state, opts), clashes = lineClashes(model.conns);
-      if (!best || clashes.length < best.n) best = { model, n: clashes.length };
-      if (!clashes.length) break;
+      // Ближайшие параллельные линии ремонтируются только когда точных
+      // наложений нет: обычный сдвиг конца разводит и близко идущие линии, а
+      // трогать чертёж без нужды не хочется.
+      const near = !clashes.length ? nearClashes(model.conns) : [];
+      const work = clashes.length ? clashes : near;
+      // Простая сумма выбрала бы хуже: проход с одним точным наложением (1+0)
+      // выиграл бы у прохода без наложений, но с двумя близкими линиями (0+2).
+      // Точное наложение нечитально всегда, близкие линии — только при плотной
+      // трассировке, поэтому точные наложения весят больше любого числа близких.
+      const better = !best || clashes.length < best.c || (clashes.length === best.c && near.length < best.n);
+      if (better) best = { model, c: clashes.length, n: near.length };
+      if (!work.length) break;
       let changed = false;
-      if (round < 4) clashes.forEach(pair => {
+      if (round < 4) work.forEach(pair => {
         const nudge = pickNudge(pair, opts.nudges);
         if (nudge) { opts.nudges.set(nudge.key, nudge.dx); changed = true; }
       });
       if (!changed && !opts.hard) { opts.hard = true; changed = true; }
-      if (!changed) clashes.forEach(pair => {
-        const nudge = pickGapNudge(pair, opts.gapNudges);
-        if (nudge) { opts.gapNudges.set(nudge.key, nudge.dx); changed = true; }
-      });
-      if (!changed) clashes.forEach(pair => {
+      if (!changed) {
+        const roundKeys = new Set();
+        work.forEach(pair => {
+          const nudge = pickGapNudge(pair, opts.gapNudges, model, roundKeys);
+          if (nudge) { opts.gapNudges.set(nudge.key, nudge.dx); roundKeys.add(nudge.key); changed = true; }
+        });
+        // Если обходы застряли (все концы уже сдвинуты или сдвинуть нечего),
+        // расширяем зазор на клетку: следующая итерация fitGap даст вертикалям
+        // больше места. Иначе ремонт зацикливается. Считаем только те концы,
+        // что участвуют в наложении (их x совпал с линией коллизии): другой
+        // конец той же связи может вести обход в соседнем зазоре. Пары без
+        // обходов в наложении (прямые входы/выходы на гранях) сюда не
+        // считаем: их сдвигает pickEdgeNudge после этого блока.
+        const stuckRun = pair => pair.some(s => {
+          for (const app of [s.c.sApp, s.c.tApp]) {
+            const ax = app.run ? app.run.ax : app.x;
+            if (app.run && Math.abs(ax - s.fixed) < 0.05) return true;
+          }
+          return false;
+        });
+        if (!changed && (opts.gapBump || 0) < 3 && work.some(stuckRun)) {
+          opts.gapBump = (opts.gapBump || 0) + 1;
+          changed = true;
+        }
+      }
+
+      if (!changed) work.forEach(pair => {
         const nudge = pickEdgeNudge(pair, opts.edgeNudges);
         if (nudge) { opts.edgeNudges.set(nudge.key, nudge.dx); changed = true; }
       });
+      // Отвод у грани не помог и обходов в зазоре нет — чертёж больше не
+      // меняется, дальше крутиться нечему.
       if (!changed) break;
     }
     return best.model;
@@ -816,7 +1014,12 @@
       { id: 'lvl_op', L: LV.op, name: project.operatorName, fill: LEVEL_FILL.op },
       { id: 'lvl_srv', L: LV.srv, name: project.serverName, fill: LEVEL_FILL.srv },
       { id: 'lvl_auto', L: LV.auto, name: project.autoName, fill: LEVEL_FILL.auto },
-    ].map(r => ({ id: r.id, name: r.name, fill: r.fill, x: levelX, y: r.L.y, w: levelW, h: r.L.height }));
+    ].map(r => ({
+      id: r.id, name: r.name, fill: r.fill, x: levelX, y: r.L.y, w: levelW, h: r.L.height,
+      // Подпись помещения обрезается по ширине помещения: бейдж не должен
+      // вылезать за границу, а при пустом имени рисуется без бейджа.
+      nameText: fit(r.name, Math.max(8, Math.floor((levelW - 28) / 7.2))),
+    }));
 
     // ---- стрелки сигналов под шкафами автоматики ----
     const signals = [];
@@ -864,6 +1067,7 @@
     return {
       width, height, title: project.title, subtitle: project.subtitle, fileName: fileNameOf(project),
       titleLines: M.titleLines, subtitleLines: M.subtitleLines,
+      titleY: M.titleY, subtitleY: M.subtitleY, titleH: M.titleH,
       rooms, blocks, conns, ext, signals, legend, notes,
     };
   }
@@ -883,10 +1087,10 @@
   function toSvg(m) {
     const out = [];
     out.push(el('rect', { x: 0, y: 0, width: m.width, height: m.height, fill: '#ffffff' }));
-    m.titleLines.forEach((line, i) => out.push(txt({ x: m.width / 2, y: 30 + i * 22,
+    m.titleLines.forEach((line, i) => out.push(txt({ x: m.width / 2, y: m.titleY + i * 22,
       'text-anchor': 'middle', 'font-size': 18, 'font-weight': 'bold', fill: '#111827' }, line)));
     m.subtitleLines.forEach((line, i) => out.push(txt({ x: m.width / 2,
-      y: 52 + (m.titleLines.length - 1) * 22 + i * 16, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b7280' }, line)));
+      y: m.subtitleY + i * 16, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b7280' }, line)));
 
     // помещения
     m.rooms.forEach(r => out.push(el('rect', {
@@ -916,10 +1120,13 @@
       ...b.lines.map((t, i) => txt({ x: b.x + 12, y: b.y + BLOCK_TEXT_TOP + i * BLOCK_LINE_STEP, 'font-size': 10, fill: '#374151' }, '• ' + fit(t, Math.max(8, Math.floor((b.w - 25) / 6))))),
     ].join(''))));
 
-    // подписи помещений (поверх линий)
+    // подписи помещений (поверх линий): бейдж не шире помещения, пустое имя — без бейджа
     m.rooms.forEach(r => out.push(el('g', {}, [
-      el('rect', { x: r.x + 8, y: r.y + 7, width: String(r.name).length * 7.2 + 12, height: 19, rx: 4, fill: r.fill }),
-      txt({ x: r.x + 14, y: r.y + 21, 'font-size': 12, 'font-weight': 'bold', fill: '#475569' }, r.name),
+      r.nameText ? el('rect', {
+        x: r.x + 8, y: r.y + 7, width: Math.min(r.w - 16, r.nameText.length * 7.2 + 12),
+        height: 19, rx: 4, fill: r.fill,
+      }) : '',
+      txt({ x: r.x + 14, y: r.y + 21, 'font-size': 12, 'font-weight': 'bold', fill: '#475569' }, r.nameText),
     ].join(''))));
 
     // стрелки сигналов
@@ -971,19 +1178,27 @@
     const edge = (value, style, attrs, geometry) =>
       cells.push(`<mxCell id="e${eid++}" value="${xesc(value)}" style="${style}" edge="1" parent="1"${attrs}><mxGeometry relative="1" as="geometry">${geometry}</mxGeometry></mxCell>`);
 
-    vtx('t1', `<b>${m.titleLines.map(hesc).join('<br>')}</b>`, MARGIN, 8,
+    // Пустой заголовок не рисуем: Draw.io показал бы пустую рамку поверх схемы.
+    // Без заголовка подзаголовок встаёт на верхнюю кромку (y=8), как в SVG.
+    if (m.titleLines.length) vtx('t1', `<b>${m.titleLines.map(hesc).join('<br>')}</b>`, MARGIN, 8,
       m.width - 2 * MARGIN, 26 + Math.max(0, m.titleLines.length - 1) * 22,
       'text;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;fontSize=18;fontColor=#111827;');
     if (m.subtitleLines.length) vtx('t2', m.subtitleLines.map(hesc).join('<br>'), MARGIN,
-      38 + Math.max(0, m.titleLines.length - 1) * 22, m.width - 2 * MARGIN, 18 + (m.subtitleLines.length - 1) * 16,
+      m.titleLines.length ? 38 + Math.max(0, m.titleLines.length - 1) * 22 : 8,
+      m.width - 2 * MARGIN, 18 + (m.subtitleLines.length - 1) * 16,
       'text;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;fontSize=12;fontColor=#6b7280;');
 
     const roomStyle = f => `rounded=1;dashed=1;dashPattern=6 4;fillColor=${f};strokeColor=#94a3b8;verticalAlign=top;align=left;spacingLeft=10;spacingTop=2;fontSize=12;fontStyle=1;fontColor=#475569;html=1;`;
-    m.rooms.forEach(r => vtx(r.id, hesc(r.name), r.x, r.y, r.w, r.h, roomStyle(r.fill)));
+    // Подпись помещения — та же обрезанная строка, что и в SVG: одна модель,
+    // оба формата. Полное имя с переносом сохраняется только у блоков.
+    m.rooms.forEach(r => vtx(r.id, hesc(r.nameText), r.x, r.y, r.w, r.h, roomStyle(r.fill)));
 
     const blockVal = (title, lines) =>
       `<b>${hesc(title)}</b><hr size="1"/>` + lines.map(l => `<div style="text-align:left;">• ${hesc(l)}</div>`).join('');
     const blockStyle = f => `rounded=1;whiteSpace=wrap;html=1;fillColor=${f};strokeColor=#334155;verticalAlign=top;align=center;fontSize=10;fontColor=#111827;spacing=4;`;
+    // Решение по открытому вопросу роадмапа #1: узкие блоки в Draw.io показывают
+    // ПОЛНОЕ имя с переносом (whiteSpace=wrap), а не обрезок SVG — пользователь
+    // выбрал «ничего не теряем»; при длинных именах текст может выходить за ячейку.
     m.blocks.forEach(b => vtx('b_' + b.id, blockVal(b.name, b.lines), b.x, b.y, b.w, b.h, blockStyle(b.fill)));
 
     m.conns.forEach(c => {
@@ -1027,7 +1242,7 @@
   return {
     COLORS, NAME_BY_COLOR, OP_TYPES, OP_LINKS, AUTO_UPLINKS, AUTO_UPLINK_OPTIONS, UPLINK_NONE, KVM_PANEL_ID,
     PROJECT_DEFAULTS, ITEM_DEFAULTS, FORMAT, FORMAT_VERSION, STORAGE_KEY, STORAGE_BACKUP_KEY,
-    COUNT_MAX, PER_ROW_MAX, RASTER_SCALE, RASTER_MAX_PIXELS,
+    COUNT_MAX, PER_ROW_MAX, RASTER_SCALE, RASTER_MAX_PIXELS, RASTER_MAX_DIM,
     uid, fit, wrapText, pad2, toCount, clampPerRow, rasterScale, signalLabel, signalsOf, fileNameOf, routeBand,
     createDefaultState, newOpItem, newRack, newNetCab, newAutoCab,
     serializeState, normalizeState, parseState, makeResolvers,

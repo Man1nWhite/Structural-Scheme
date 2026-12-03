@@ -78,11 +78,22 @@ function layoutProblems(model) {
     for (let b = a + 1; b < segs.length; b++) {
       const A = segs[a], B = segs[b];
       if (A.c === B.c || A.horizontal !== B.horizontal || A.length < 0.01 || B.length < 0.01) continue;
-      const len = A.horizontal
-        ? (Math.abs(A.y1 - B.y1) < 0.05 ? span(A.x1, A.x2, B.x1, B.x2) : 0)
-        : (Math.abs(A.x1 - B.x1) < 0.05 ? span(A.y1, A.y2, B.y1, B.y2) : 0);
-      if (len > 1.5) {
-        problems.push(`связи ${name(A.c)} и ${name(B.c)} идут по одной линии (${A.horizontal ? 'y' : 'x'}=${(A.horizontal ? A.y1 : A.x1).toFixed(1)}, ${len.toFixed(1)} px)`);
+      const sameLine = A.horizontal ? Math.abs(A.y1 - B.y1) < 0.05 : Math.abs(A.x1 - B.x1) < 0.05;
+      if (sameLine) {
+        const len = A.horizontal ? span(A.x1, A.x2, B.x1, B.x2) : span(A.y1, A.y2, B.y1, B.y2);
+        if (len > 1.5) {
+          problems.push(`связи ${name(A.c)} и ${name(B.c)} идут по одной линии (${A.horizontal ? 'y' : 'x'}=${(A.horizontal ? A.y1 : A.x1).toFixed(1)}, ${len.toFixed(1)} px)`);
+        }
+        continue;
+      }
+      // Параллельные линии ближе 1.5 px сливаются визуально: обводка у связей
+      // 1.7 px, поэтому «почти совпавшие» так же нечитаемы, как совпавшие.
+      const close = A.horizontal ? Math.abs(A.y1 - B.y1) : Math.abs(A.x1 - B.x1);
+      if (close < 1.5) {
+        const overlap = A.horizontal ? span(A.x1, A.x2, B.x1, B.x2) : span(A.y1, A.y2, B.y1, B.y2);
+        if (overlap > 1.5) {
+          problems.push(`линии связей ${name(A.c)} и ${name(B.c)} слишком близко (${close.toFixed(2)} px, наложение ${overlap.toFixed(1)} px)`);
+        }
       }
     }
   }
@@ -94,6 +105,27 @@ function layoutProblems(model) {
         if (hitsRect(s, b)) problems.push(`связь ${name(c)} проходит сквозь блок ${b.id}`);
       });
     });
+  });
+
+  // Вертикаль связи не идёт вплотную к стрелке сигнала: рядом со стрелкой
+  // линия читается как ещё один сигнал.
+  segs.forEach(s => {
+    if (s.horizontal) return;
+    model.signals.forEach(g => {
+      const d = Math.abs(s.x1 - g.x);
+      if (d < 2 && span(s.y1, s.y2, g.y1, g.y2) > 0.5) {
+        problems.push(`вертикаль связи ${name(s.c)} в ${d.toFixed(2)} px от стрелки ${g.kind} блока ${g.block.id}`);
+      }
+    });
+  });
+
+  // Начало и конец связи — строго на грани своих блоков.
+  model.conns.forEach(c => {
+    const [sx, sy] = c.pts[0], [tx, ty] = c.pts[c.pts.length - 1];
+    const onEdge = (b, x, y) =>
+      (Math.abs(y - b.y) < 0.01 || Math.abs(y - (b.y + b.h)) < 0.01) && x > b.x && x < b.x + b.w;
+    if (!onEdge(c.src, sx, sy)) problems.push(`начало связи ${name(c)} не на грани блока ${c.src.id}`);
+    if (!onEdge(c.tgt, tx, ty)) problems.push(`конец связи ${name(c)} не на грани блока ${c.tgt.id}`);
   });
 
   model.signals.forEach(s => {
@@ -112,6 +144,17 @@ function layoutProblems(model) {
 
   model.legend.items.forEach(it => {
     if (it.x + 100 > model.legend.x + model.legend.w) problems.push(`элемент легенды «${it.name}» выходит за рамку`);
+  });
+
+  // Подпись помещения с бейджем не должна выходить за помещение: бейдж рисуется
+  // шириной length*7.2+12 и зажимается по r.w-16 — если строка не влезает,
+  // fit() обязан её обрезать (тогда проверка молчит).
+  model.rooms.forEach(r => {
+    if (!r.nameText) return;
+    const badge = r.nameText.length * 7.2 + 12;
+    if (badge > r.w - 16 + 0.5) {
+      problems.push(`бейдж помещения ${r.id} шире помещения (${badge.toFixed(1)} px при ${(r.w - 16).toFixed(1)} px доступных)`);
+    }
   });
   if (model.legend.y + model.legend.h > model.height) problems.push('легенда выходит за лист');
   if (model.notes && model.notes.y + 20 + model.notes.lines.length * 16 > model.height) problems.push('примечания выходят за лист');

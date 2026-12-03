@@ -11,9 +11,11 @@
   },
   "scripts": {
     "build": "node scripts/build.js",
+    "build:all": "npm run build:css && npm run build",
     "test": "node --test tests/*.test.js",
     "build:css": "tailwindcss -c tailwind.config.js -i src/tailwind.css -o src/styles.css --minify",
     "vendor": "node scripts/vendor.js",
+    "benchmark": "node scripts/benchmark-routing.js",
     "start": "node scripts/serve.js"
   },
   "devDependencies": {
