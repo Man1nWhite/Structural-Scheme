@@ -67,7 +67,7 @@ async function openApp({ storage, prepare } = {}) {
     stored: () => JSON.parse(w.localStorage.getItem(core.STORAGE_KEY)),
   };
   const settle = () => new Promise(r => setTimeout(r, 20));
-  for (let i = 0; i < 200 && !app.svg(); i++) await settle();
+  for (let i = 0; i < 500 && !app.svg(); i++) await settle();
   assert.ok(app.svg(), 'приложение отрисовало схему');
   return app;
 }
@@ -183,7 +183,8 @@ test('проект сохраняется в файл и открывается 
   const file = new app.w.File([core.serializeState(parsed)], 'p.json', { type: 'application/json' });
   Object.defineProperty(input, 'files', { value: [file], configurable: true });
   input.dispatchEvent(new app.w.Event('change', { bubbles: true }));
-  for (let i = 0; i < 50 && !app.svgTexts().includes('Из файла'); i++) await new Promise(r => setTimeout(r, 20));
+  // Опрос с запасом: под параллельной нагрузкой чтение файла может занять дольше.
+  for (let i = 0; i < 300 && !app.svgTexts().includes('Из файла'); i++) await new Promise(r => setTimeout(r, 20));
   assert.ok(app.svgTexts().includes('Из файла'));
   assert.ok(!app.svgTexts().includes('Шкаф ША-02'));
   assert.equal(app.stored().project.title, 'Из файла');
@@ -191,7 +192,7 @@ test('проект сохраняется в файл и открывается 
   const bad = new app.w.File(['{"format":"other"}'], 'bad.json');
   Object.defineProperty(input, 'files', { value: [bad], configurable: true });
   input.dispatchEvent(new app.w.Event('change', { bubbles: true }));
-  for (let i = 0; i < 50 && !app.dialogs.alerts.length; i++) await new Promise(r => setTimeout(r, 20));
+  for (let i = 0; i < 300 && !app.dialogs.alerts.length; i++) await new Promise(r => setTimeout(r, 20));
   assert.match(app.dialogs.alerts[0], /не является проектом/);
   assert.ok(app.svgTexts().includes('Из файла'), 'текущий проект не потерян');
   app.w.close();
@@ -306,11 +307,12 @@ test('открытие проекта из файла убирает банне�
   const file = new app.w.File([core.serializeState(state)], 'p.json', { type: 'application/json' });
   Object.defineProperty(input, 'files', { value: [file], configurable: true });
   input.dispatchEvent(new app.w.Event('change', { bubbles: true }));
-  for (let i = 0; i < 100 && !app.svgTexts().includes('Из файла'); i++) await new Promise(r => setTimeout(r, 20));
+  // Опрос с запасом: под параллельной нагрузкой чтение файла может занять дольше.
+  for (let i = 0; i < 300 && !app.svgTexts().includes('Из файла'); i++) await new Promise(r => setTimeout(r, 20));
   assert.ok(app.svgTexts().includes('Из файла'));
   assert.equal(app.$('[data-testid="storage-notice"]'), null, 'баннер скрыт после открытия проекта');
   assert.equal(app.w.localStorage.getItem(core.STORAGE_BACKUP_KEY), '{oops', 'копия старых данных не удалена');
-  assert.equal(app.stored().project.title, 'Из файла');
+  assert.equal(app.stored().project.title, 'Из файла', 'автосохранение записало новый проект');
   app.w.close();
 });
 

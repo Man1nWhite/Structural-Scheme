@@ -453,8 +453,17 @@
     });
     const titleLines = wrapText(project.title, (width - 2 * MARGIN) / 10.8);
     const subtitleLines = wrapText(project.subtitle, (width - 2 * MARGIN) / 7.2);
-    const titleH = 58 + Math.max(0, titleLines.length - 1) * 22 +
-      (subtitleLines.length ? 24 + (subtitleLines.length - 1) * 16 : 0);
+    // Позиции и высота шапки считаются один раз, в модели: SVG и Draw.io берут
+    // уже готовые значения и рисуют одно и то же. Без заголовка подзаголовок
+    // поднимается к верхней кромке; если нет и того и другого, шапка схлопывается
+    // до поля листа. При наличии заголовка координаты не меняются (backup).
+    const titleY = 30; // базовая линия первой строки заголовка (SVG)
+    const subtitleY = titleLines.length ? 52 + (titleLines.length - 1) * 22 : 28;
+    const titleH = !titleLines.length && !subtitleLines.length ? MARGIN
+      : titleLines.length
+        ? 58 + Math.max(0, titleLines.length - 1) * 22 +
+          (subtitleLines.length ? 24 + (subtitleLines.length - 1) * 16 : 0)
+        : 40 + Math.max(0, subtitleLines.length - 1) * 16;
     const blk = Object.create(null);
     levels.forEach(L => L.blocks.forEach(b => { blk[b.id] = b; }));
     const cx = b => b.x + b.w / 2;
@@ -690,7 +699,7 @@
       };
     });
 
-    return { width, titleH, titleLines, subtitleLines, LV, levels, conns, C1, C2, blk, ext, needGap, gapx: GAPX, bottom: y };
+    return { width, titleH, titleY, subtitleY, titleLines, subtitleLines, LV, levels, conns, C1, C2, blk, ext, needGap, gapx: GAPX, bottom: y };
   }
 
   const connKey = c => JSON.stringify([c.src.id, c.tgt.id]);
@@ -958,7 +967,12 @@
       { id: 'lvl_op', L: LV.op, name: project.operatorName, fill: LEVEL_FILL.op },
       { id: 'lvl_srv', L: LV.srv, name: project.serverName, fill: LEVEL_FILL.srv },
       { id: 'lvl_auto', L: LV.auto, name: project.autoName, fill: LEVEL_FILL.auto },
-    ].map(r => ({ id: r.id, name: r.name, fill: r.fill, x: levelX, y: r.L.y, w: levelW, h: r.L.height }));
+    ].map(r => ({
+      id: r.id, name: r.name, fill: r.fill, x: levelX, y: r.L.y, w: levelW, h: r.L.height,
+      // Подпись помещения обрезается по ширине помещения: бейдж не должен
+      // вылезать за границу, а при пустом имени рисуется без бейджа.
+      nameText: fit(r.name, Math.max(8, Math.floor((levelW - 28) / 7.2))),
+    }));
 
     // ---- стрелки сигналов под шкафами автоматики ----
     const signals = [];
@@ -1006,6 +1020,7 @@
     return {
       width, height, title: project.title, subtitle: project.subtitle, fileName: fileNameOf(project),
       titleLines: M.titleLines, subtitleLines: M.subtitleLines,
+      titleY: M.titleY, subtitleY: M.subtitleY, titleH: M.titleH,
       rooms, blocks, conns, ext, signals, legend, notes,
     };
   }
@@ -1025,10 +1040,10 @@
   function toSvg(m) {
     const out = [];
     out.push(el('rect', { x: 0, y: 0, width: m.width, height: m.height, fill: '#ffffff' }));
-    m.titleLines.forEach((line, i) => out.push(txt({ x: m.width / 2, y: 30 + i * 22,
+    m.titleLines.forEach((line, i) => out.push(txt({ x: m.width / 2, y: m.titleY + i * 22,
       'text-anchor': 'middle', 'font-size': 18, 'font-weight': 'bold', fill: '#111827' }, line)));
     m.subtitleLines.forEach((line, i) => out.push(txt({ x: m.width / 2,
-      y: 52 + (m.titleLines.length - 1) * 22 + i * 16, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b7280' }, line)));
+      y: m.subtitleY + i * 16, 'text-anchor': 'middle', 'font-size': 12, fill: '#6b7280' }, line)));
 
     // помещения
     m.rooms.forEach(r => out.push(el('rect', {
@@ -1058,10 +1073,13 @@
       ...b.lines.map((t, i) => txt({ x: b.x + 12, y: b.y + BLOCK_TEXT_TOP + i * BLOCK_LINE_STEP, 'font-size': 10, fill: '#374151' }, '• ' + fit(t, Math.max(8, Math.floor((b.w - 25) / 6))))),
     ].join(''))));
 
-    // подписи помещений (поверх линий)
+    // подписи помещений (поверх линий): бейдж не шире помещения, пустое имя — без бейджа
     m.rooms.forEach(r => out.push(el('g', {}, [
-      el('rect', { x: r.x + 8, y: r.y + 7, width: String(r.name).length * 7.2 + 12, height: 19, rx: 4, fill: r.fill }),
-      txt({ x: r.x + 14, y: r.y + 21, 'font-size': 12, 'font-weight': 'bold', fill: '#475569' }, r.name),
+      r.nameText ? el('rect', {
+        x: r.x + 8, y: r.y + 7, width: Math.min(r.w - 16, r.nameText.length * 7.2 + 12),
+        height: 19, rx: 4, fill: r.fill,
+      }) : '',
+      txt({ x: r.x + 14, y: r.y + 21, 'font-size': 12, 'font-weight': 'bold', fill: '#475569' }, r.nameText),
     ].join(''))));
 
     // стрелки сигналов
@@ -1113,11 +1131,14 @@
     const edge = (value, style, attrs, geometry) =>
       cells.push(`<mxCell id="e${eid++}" value="${xesc(value)}" style="${style}" edge="1" parent="1"${attrs}><mxGeometry relative="1" as="geometry">${geometry}</mxGeometry></mxCell>`);
 
-    vtx('t1', `<b>${m.titleLines.map(hesc).join('<br>')}</b>`, MARGIN, 8,
+    // Пустой заголовок не рисуем: Draw.io показал бы пустую рамку поверх схемы.
+    // Без заголовка подзаголовок встаёт на верхнюю кромку (y=8), как в SVG.
+    if (m.titleLines.length) vtx('t1', `<b>${m.titleLines.map(hesc).join('<br>')}</b>`, MARGIN, 8,
       m.width - 2 * MARGIN, 26 + Math.max(0, m.titleLines.length - 1) * 22,
       'text;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;fontSize=18;fontColor=#111827;');
     if (m.subtitleLines.length) vtx('t2', m.subtitleLines.map(hesc).join('<br>'), MARGIN,
-      38 + Math.max(0, m.titleLines.length - 1) * 22, m.width - 2 * MARGIN, 18 + (m.subtitleLines.length - 1) * 16,
+      m.titleLines.length ? 38 + Math.max(0, m.titleLines.length - 1) * 22 : 8,
+      m.width - 2 * MARGIN, 18 + (m.subtitleLines.length - 1) * 16,
       'text;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;fontSize=12;fontColor=#6b7280;');
 
     const roomStyle = f => `rounded=1;dashed=1;dashPattern=6 4;fillColor=${f};strokeColor=#94a3b8;verticalAlign=top;align=left;spacingLeft=10;spacingTop=2;fontSize=12;fontStyle=1;fontColor=#475569;html=1;`;

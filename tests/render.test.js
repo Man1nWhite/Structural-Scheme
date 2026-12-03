@@ -193,6 +193,68 @@ test('длинные заголовок, подзаголовок и приме�
 });
 
 
+test('позиции шапки считаются в модели: заголовок хранит координаты, подзаголовок без него — наверху', () => {
+  // С заголовком координаты не меняются (их держат backup-тесты).
+  const full = core.buildScheme(sampleState());
+  assert.equal(full.titleY, 30);
+  assert.equal(full.subtitleY, 52 + (full.titleLines.length - 1) * 22);
+  assert.equal(full.titleH, 58 + Math.max(0, full.titleLines.length - 1) * 22 +
+    (full.subtitleLines.length ? 24 + (full.subtitleLines.length - 1) * 16 : 0));
+
+  // Без заголовка подзаголовок поднимается к верхней кромке, шапка сжимается.
+  const state = sampleState();
+  state.project.title = '';
+  state.project.subtitle = 'Только подзаголовок';
+  const model = core.buildScheme(state);
+  assert.equal(model.titleLines.length, 0);
+  assert.equal(model.subtitleY, 28);
+  assert.ok(model.titleH < 58, 'шапка ниже, чем с заголовком');
+  assert.ok(model.rooms[0].y >= model.titleH, 'помещения начинаются под шапкой');
+
+  const svg = parseXml(core.toSvg(model));
+  const sub = [...svg.getElementsByTagName('text')].find(t => t.textContent === 'Только подзаголовок');
+  assert.ok(sub, 'подзаголовок нарисован');
+  assert.equal(Number(sub.getAttribute('y')), 28, 'базовая линия подзаголовка у верхней кромки');
+
+  const cells = [...parseXml(core.toDrawio(model)).getElementsByTagName('mxCell')];
+  assert.ok(!cells.some(c => c.getAttribute('id') === 't1'), 'пустой заголовок в Draw.io не рисуется');
+  const t2 = cells.find(c => c.getAttribute('id') === 't2');
+  assert.ok(t2, 'подзаголовок в Draw.io нарисован');
+  assert.equal(Number(t2.getElementsByTagName('mxGeometry')[0].getAttribute('y')), 8);
+
+  // Совсем без шапки: высота схлопывается до поля листа (MARGIN = 18).
+  state.project.subtitle = '';
+  const bare = core.buildScheme(state);
+  assert.equal(bare.titleLines.length, 0);
+  assert.equal(bare.subtitleLines.length, 0);
+  assert.equal(bare.titleH, 18);
+  assert.ok(bare.rooms[0].y >= 18);
+});
+
+test('подпись помещения не вылезает за помещение и исчезает при пустом имени', () => {
+  const state = sampleState();
+  state.project.operatorName = 'Очень длинное название(operatorName) помещения '.repeat(20);
+  const model = core.buildScheme(state);
+  const r = model.rooms[0];
+  assert.ok(r.nameText.length < r.name.length, 'имя обрезано по ширине помещения');
+  assert.ok(r.nameText.endsWith('…') || r.nameText === r.name);
+  assert.ok(r.nameText.length <= Math.max(8, Math.floor((r.w - 28) / 7.2)));
+  const svg = parseXml(core.toSvg(model));
+  const badges = [...svg.getElementsByTagName('rect')].filter(t => t.getAttribute('height') === '19');
+  assert.ok(badges.length >= 3, 'бейджи у всех помещений');
+  badges.forEach(b => assert.ok(Number(b.getAttribute('width')) <= r.w - 16, 'бейдж не шире помещения'));
+  const texts = [...svg.getElementsByTagName('text')].map(t => t.textContent);
+  assert.ok(texts.includes(r.nameText), 'обрезанная подпись в SVG');
+
+  // Пустое имя: бейджа нет, подпись пустая.
+  state.project.operatorName = '';
+  const empty = core.buildScheme(state);
+  assert.equal(empty.rooms[0].nameText, '');
+  const svg2 = parseXml(core.toSvg(empty));
+  const badges2 = [...svg2.getElementsByTagName('rect')].filter(t => t.getAttribute('height') === '19');
+  assert.equal(badges2.length, 2, 'у помещения без имени бейджа нет');
+});
+
 test('ширина примечаний Draw.io совпадает с моделью и не зависит от узкой легенды', () => {
   const state = sampleState();
   state.project.blocksPerRow = 12;
