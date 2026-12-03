@@ -109,3 +109,18 @@ test('количества из чужого файла — целые неот�
   assert.equal(s.autoCabs[0].ctrls, 0);
   assert.deepEqual(core.parseState(core.serializeState(s)), s, 'нормализованные значения переживают сохранение');
 });
+
+test('serializeState зажимает blocksPerRow «грязного» состояния', () => {
+  // Файл и автосохранение не должны получать недопустимое значение, даже если
+  // поле ввода было отредактировано в мусор (зажим на onBlur — в интерфейсе).
+  const state = core.createDefaultState();
+  for (const [raw, expected] of [['999', '12'], ['0', '1'], ['', 1], ['abc', 1], [-3, 1], [4, 4], ['7', '7']]) {
+    state.project.blocksPerRow = raw;
+    const out = JSON.parse(core.serializeState(state));
+    assert.equal(out.project.blocksPerRow, expected, `blocksPerRow ${JSON.stringify(raw)}`);
+  }
+  // Сохранение-загрузка — неподвижная точка: повторная нормализация ничего не меняет.
+  state.project.blocksPerRow = '99';
+  const once = core.parseState(core.serializeState(state));
+  assert.deepEqual(core.parseState(core.serializeState(once)), once);
+});

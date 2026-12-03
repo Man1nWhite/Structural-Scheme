@@ -243,7 +243,14 @@
   const STORAGE_BACKUP_KEY = STORAGE_KEY + ':unreadable';
 
   function serializeState(state) {
-    const out = { format: FORMAT, version: FORMAT_VERSION, project: state.project };
+    // blocksPerRow записывается зажатым: даже если поле ввода отредактировано
+    // в мусор, файл не получит недопустимое значение (лист не растянется,
+    // PNG не выйдет за пределы canvas). Формат тот же, что у normalizeState:
+    // числовая строка остаётся строкой, остальное — число.
+    const perRow = state.project.blocksPerRow;
+    const wasNumber = typeof perRow === 'string' && perRow.trim() !== '' && Number.isFinite(Number(perRow));
+    const project = { ...state.project, blocksPerRow: wasNumber ? String(clampPerRow(perRow)) : clampPerRow(perRow) };
+    const out = { format: FORMAT, version: FORMAT_VERSION, project };
     LIST_KEYS.forEach(k => { out[k] = state[k]; });
     return JSON.stringify(out, null, 2);
   }

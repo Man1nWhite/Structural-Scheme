@@ -406,6 +406,85 @@ test('поля количеств не сохраняют отрицательн
   app.w.close();
 });
 
+test('«Блоков в одном ряду» зажимается при потере фокуса, во время правки пустая строка допустима', async () => {
+  const app = await openApp();
+  const input = app.field('Блоков в одном ряду');
+  const blur = async () => { input.dispatchEvent(new app.w.Event('focusout', { bubbles: true })); await new Promise(r => setTimeout(r, 20)); };
+  await app.type(input, '99');
+  assert.equal(input.value, '99', 'во время правки значение не зажимается');
+  await blur();
+  assert.equal(input.value, '12', 'свыше предела зажимается до PER_ROW_MAX');
+  await app.type(input, '0');
+  await blur();
+  assert.equal(input.value, '1', 'ниже предела зажимается до 1');
+  await app.type(input, '');
+  assert.equal(input.value, '', 'пустая строка во время правки допустима');
+  await blur();
+  assert.equal(input.value, '1', 'пустое значение после фокуса становится 1');
+  assert.equal(app.stored().project.blocksPerRow, '1', 'в браузере сохраняется зажатое значение');
+  assert.deepEqual(app.errors, []);
+  app.w.close();
+});
+
+test('цель-щит КВМ отключает «Связь» и показывает KVM', async () => {
+  const app = await openApp();
+  await app.tab('Операторная');
+  const kvmChk = app.$$('input[type="checkbox"]')[0];
+  assert.ok(!kvmChk.checked, 'в демо-проекте щит КВМ выключен');
+  await app.click(kvmChk);
+  const byAria = suffix => [...app.$$('select')].find(s => (s.getAttribute('aria-label') || '').endsWith(suffix));
+  const targetSel = () => byAria(': Куда');
+  const linkSel = () => byAria(': Связь');
+  const before = app.stored().opItems[0].link;
+  const netValue = [...targetSel().options].find(o => o.value !== core.KVM_PANEL_ID).value;
+  await app.select(targetSel(), core.KVM_PANEL_ID);
+  assert.ok(linkSel().disabled, '«Связь» отключено при цели-щите');
+  assert.equal(linkSel().value, 'KVM');
+  assert.ok(linkSel().textContent.includes('KVM'), 'в отключённом поле показан KVM');
+  assert.equal(app.stored().opItems[0].link, before, 'значение связи в проекте не изменено');
+  await app.select(targetSel(), netValue);
+  assert.ok(!linkSel().disabled, '«Связь» снова активно');
+  assert.equal(linkSel().value, before, 'прежнее значение связи восстановлено');
+  assert.deepEqual(app.errors, []);
+  app.w.close();
+});
+
+test('пустые списки целей показывают поясняющие заглушки', async () => {
+  // «— нет целей —»: нет ни сетевых шкафов, ни стоек, ни щита КВМ.
+  const noTargets = core.createDefaultState();
+  noTargets.project.kvmPanel = false;
+  noTargets.opItems = [noTargets.opItems[0]];
+  noTargets.racks = [];
+  noTargets.netCabs = [];
+  const app = await openApp({ storage: { [core.STORAGE_KEY]: JSON.stringify(noTargets) } });
+  await app.tab('Операторная');
+  const targetSel = [...app.$$('select')].find(s => (s.getAttribute('aria-label') || '').endsWith(': Куда'));
+  assert.ok(targetSel, 'селект «Куда» нарисован');
+  const ph = [...targetSel.options].find(o => o.disabled);
+  assert.ok(ph && ph.textContent === '— нет целей —', 'заглушка «— нет целей —»');
+  assert.equal(targetSel.value, '', 'заглушка выбрана, пока цель не задана');
+  app.w.close();
+
+  // «— нет сетевых шкафов —»: в «Подключение к» у стоек и в «Куда» у ША.
+  const noNets = core.createDefaultState();
+  noNets.netCabs = [];
+  noNets.racks = [noNets.racks[0]];
+  noNets.autoCabs = [noNets.autoCabs[0]];
+  const app2 = await openApp({ storage: { [core.STORAGE_KEY]: JSON.stringify(noNets) } });
+  await app2.tab('Серверная');
+  const rackSel = [...app2.$$('select')].find(s => (s.getAttribute('aria-label') || '').endsWith(': Подключение к'));
+  assert.ok(rackSel, 'селект «Подключение к» нарисован');
+  assert.ok([...rackSel.options].some(o => o.disabled && o.textContent === '— нет сетевых шкафов —'),
+    'заглушка «— нет сетевых шкафов —» в стойках');
+  await app2.tab('Шкафы автоматики');
+  const autoSel = [...app2.$$('select')].find(s => (s.getAttribute('aria-label') || '').endsWith(': Куда'));
+  assert.ok(autoSel, 'селект «Куда» у ША нарисован');
+  assert.ok([...autoSel.options].some(o => o.disabled && o.textContent === '— нет сетевых шкафов —'),
+    'заглушка «— нет сетевых шкафов —» в шкафах автоматики');
+  assert.deepEqual(app2.errors, []);
+  app2.w.close();
+});
+
 test('поля проекта связаны с подписями, а поля строк имеют доступные имена', async () => {
   const app = await openApp();
   for (const label of ['Название схемы', 'Подзаголовок', 'Имя выходных файлов', 'Блоков в одном ряду',

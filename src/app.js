@@ -99,6 +99,13 @@
     const setProject = (patch) => setState(s => ({ ...s, project: { ...s.project, ...patch } }));
     const bindText = (field) => ({ value: project[field], onChange: e => setProject({ [field]: e.target.value }) });
     const bindCheck = (field) => ({ checked: project[field], onChange: e => setProject({ [field]: e.target.checked }) });
+    // Блоков в ряду: во время правки разрешена и пустая строка (пользователь
+    // ещё печатает), по потере фокуса значение зажимается в допустимые пределы.
+    const blocksPerRowBind = {
+      value: project.blocksPerRow,
+      onChange: e => setProject({ blocksPerRow: e.target.value }),
+      onBlur: e => setProject({ blocksPerRow: String(C.clampPerRow(e.target.value)) }),
+    };
     const upd = (key) => (id, field, value) =>
       setState(s => ({ ...s, [key]: s[key].map(x => x.id === id ? { ...x, [field]: value } : x) }));
     const del = (key) => (id) => setState(s => ({ ...s, [key]: s[key].filter(x => x.id !== id) }));
@@ -161,20 +168,29 @@
     };
 
     // ---------- Выбор целей ----------
+    // Пустой список целей виден пользователю: вместо пустого выпадающего списка
+    // — поясняющая заглушка (не выбирается, только показывает отсутствие целей).
     const targetSelect = (value, onChange, allowPanel, label) => html`
       <${Sel} value=${value || ''} onChange=${onChange} aria-label=${label}>
+        ${!netCabs.length && !racks.length && !(allowPanel && project.kvmPanel)
+          && html`<option value="" disabled>— нет целей —</option>`}
         ${netCabs.map((c, row) => html`<option key=${c.id} value=${c.id}>${c.name}</option>`)}
         ${racks.map((r, row) => html`<option key=${r.id} value=${r.id}>${r.name}</option>`)}
         ${allowPanel && project.kvmPanel && html`<option value=${C.KVM_PANEL_ID}>${project.kvmPanelName}</option>`}
       <//>`;
     const netSelect = (value, onChange, label) => html`
       <${Sel} value=${value || ''} onChange=${onChange} aria-label=${label}>
+        ${!netCabs.length && html`<option value="" disabled>— нет сетевых шкафов —</option>`}
         ${netCabs.map((c, row) => html`<option key=${c.id} value=${c.id}>${c.name}</option>`)}
       <//>`;
-    const autoTargetSelect = (sourceId, value, onChange, label) => html`
+    const autoTargetSelect = (sourceId, value, onChange, label) => {
+      const others = autoCabs.filter(c => c.id !== sourceId);
+      return html`
       <${Sel} value=${effAutoTarget(value, sourceId) || ''} onChange=${onChange} aria-label=${label}>
-        ${autoCabs.filter(c => c.id !== sourceId).map(c => html`<option key=${c.id} value=${c.id}>${c.name}</option>`)}
+        ${!others.length && html`<option value="" disabled>— нет шкафов автоматики —</option>`}
+        ${others.map(c => html`<option key=${c.id} value=${c.id}>${c.name}</option>`)}
       <//>`;
+    };
 
     const storageNotice = () => unreadable && html`
       <div role="alert" data-testid="storage-notice"
@@ -201,7 +217,7 @@
           <div><${Lbl} label="Название схемы"><${Inp} ...${bindText('title')} /><//></div>
           <div><${Lbl} label="Подзаголовок"><${Inp} ...${bindText('subtitle')} /><//></div>
           <div><${Lbl} label="Имя выходных файлов"><${Inp} ...${bindText('fileName')} /><//></div>
-          <div><${Lbl} label="Блоков в одном ряду"><${Num} ...${bindText('blocksPerRow')} min="1" max=${C.PER_ROW_MAX} /><//></div>
+          <div><${Lbl} label="Блоков в одном ряду"><${Num} ...${blocksPerRowBind} min="1" max=${C.PER_ROW_MAX} /><//></div>
           <div><${Lbl} label="Название операторной"><${Inp} ...${bindText('operatorName')} /><//></div>
           <div><${Lbl} label="Название серверной"><${Inp} ...${bindText('serverName')} /><//></div>
           <div><${Lbl} label="Название помещения шкафов автоматики"><${Inp} ...${bindText('autoName')} /><//></div>
@@ -234,25 +250,33 @@
           <div className="col-span-2">Связь</div><div className="col-span-3">Куда</div>
           <div>KVM→щит</div><div></div>
         </div>
-        ${opItems.map((it, row) => html`
+        ${opItems.map((it, row) => {
+          // Цель — щит КВМ: тип связи не влияет на линию (KVM-удлинитель),
+          // поэтому поле «Связь» отключено и показывает KVM; само значение
+          // it.link сохраняется и возвращается при смене цели.
+          const onPanel = effTarget(it.target, true) === C.KVM_PANEL_ID;
+          return html`
           <div key=${it.id} className="grid grid-cols-12 gap-2 items-center mb-1">
             <div className="col-span-3"><${Inp} aria-label=${rowLabel(it, row, 'Название')} value=${it.name} onChange=${e => updOp(it.id, 'name', e.target.value)} /></div>
             <div className="col-span-2">
               <${Sel} aria-label=${rowLabel(it, row, 'Тип')} value=${it.type} onChange=${e => updOp(it.id, 'type', e.target.value)}>${options(C.OP_TYPES)}<//>
             </div>
             <div className="col-span-2">
-              <${Sel} aria-label=${rowLabel(it, row, 'Связь')} value=${it.link} onChange=${e => updOp(it.id, 'link', e.target.value)}>${options(C.OP_LINKS)}<//>
+              ${onPanel
+                ? html`<${Sel} aria-label=${rowLabel(it, row, 'Связь')} value="KVM" disabled><option value="KVM">KVM</option><//>`
+                : html`<${Sel} aria-label=${rowLabel(it, row, 'Связь')} value=${it.link} onChange=${e => updOp(it.id, 'link', e.target.value)}>${options(C.OP_LINKS)}<//>`}
             </div>
             <div className="col-span-3">
               ${targetSelect(effTarget(it.target, true), e => updOp(it.id, 'target', e.target.value), true, rowLabel(it, row, 'Куда'))}
             </div>
             <div>
-              ${project.kvmPanel && effTarget(it.target, true) !== C.KVM_PANEL_ID
+              ${project.kvmPanel && !onPanel
                 ? html`<${Chk} aria-label=${rowLabel(it, row, 'KVM к щиту')} checked=${it.kvmToPanel} onChange=${e => updOp(it.id, 'kvmToPanel', e.target.checked)} />`
                 : html`<${Dash} />`}
             </div>
             <${DelBtn} label=${rowLabel(it, row, 'Удалить')} onClick=${() => del('opItems')(it.id)} />
-          </div>`)}
+          </div>`;
+        })}
         <${AddBtn} onClick=${add('opItems', C.newOpItem)}>Добавить<//>
       </div>`;
 
