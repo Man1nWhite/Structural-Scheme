@@ -78,7 +78,14 @@
     const fileInput = useRef(null);
     const { project, opItems, racks, netCabs, autoCabs } = state;
 
-    useEffect(() => { saveToStorage(state); }, [state]);
+    // Автосохранение не пишет в хранилище начальное состояние: нечитаемое
+    // сохранение не должно затираться демо-проектом, даже если резервная копия
+    // не удалась (квота). Первая запись — после явного изменения состояния
+    // пользователем (правка формы, «Открыть проект», «Начать заново»).
+    useEffect(() => {
+      if (state === boot.state) return;
+      saveToStorage(state);
+    }, [state, boot.state]);
 
     const model = useMemo(() => C.buildScheme(state), [state]);
     const svg = useMemo(() => C.toSvg(model), [model]);
@@ -132,8 +139,12 @@
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
-        try { setState(C.parseState(String(reader.result))); }
-        catch (err) { alert('Не удалось открыть проект: ' + err.message); }
+        try {
+          setState(C.parseState(String(reader.result)));
+          // Проект открыт из файла — предупреждение о нечитаемом сохранении
+          // больше не актуально (копия под STORAGE_BACKUP_KEY остаётся).
+          setUnreadable(null);
+        } catch (err) { alert('Не удалось открыть проект: ' + err.message); }
       };
       reader.onerror = () => alert('Не удалось прочитать файл: ' + (reader.error ? reader.error.message : 'ошибка чтения'));
       reader.readAsText(file);
@@ -141,6 +152,7 @@
     const resetProject = () => {
       if (confirm('Заменить текущий проект демонстрационным примером? Несохранённые в файл изменения будут потеряны.')) {
         setState(C.createDefaultState());
+        setUnreadable(null); // явное действие пользователя: баннер больше не актуален
       }
     };
 

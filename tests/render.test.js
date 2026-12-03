@@ -26,6 +26,42 @@ test('SVG экранирует пользовательский текст', () 
   assert.ok(texts.some(t => t.startsWith('АРМ <1> & "2"')));
 });
 
+test('цвет связи — всегда hex: даже необработанный стейт с link/uplink «toString»', () => {
+  // buildScheme может получить стейт без normalizeState (тесты, чужие вставки):
+  // «toString»/«constructor» не должны превращаться в код функции в разметке.
+  const state = {
+    project: { ...core.PROJECT_DEFAULTS },
+    opItems: [
+      { id: 'o1', name: 'АРМ', type: 'АРМ', link: 'toString', target: 'n1' },
+      { id: 'o2', name: 'АРМ 2', type: 'АРМ', link: '__proto__', target: 'n1' },
+    ],
+    racks: [],
+    netCabs: [{ id: 'n1', name: 'ШС-01', switches: 1, fw: 0, cross: 0, external: false, ups: true }],
+    autoCabs: [{ ...core.ITEM_DEFAULTS.autoCabs, id: 'a1', name: 'ША', uplink: 'constructor', netTarget: 'n1' }],
+  };
+  const m = core.buildScheme(state);
+  const hex = v => typeof v === 'string' && /^#[0-9a-f]{6}$/.test(v);
+  assert.ok(m.conns.length >= 3);
+  m.conns.forEach(c => {
+    assert.ok(hex(c.color), `цвет ${c.src.id}→${c.tgt.id}: ${String(c.color)}`);
+    assert.equal(c.color, core.COLORS['Витая пара'], 'неизвестный цвет заменяется «Витой парой»');
+  });
+  const svg = core.toSvg(m);
+  assert.ok(!svg.includes('function'), 'в SVG нет кода функции');
+  [...parseXml(svg).getElementsByTagName('path')].forEach(p =>
+    assert.ok(hex(p.getAttribute('stroke')), `stroke в SVG: ${p.getAttribute('stroke')}`));
+  const drawio = core.toDrawio(m);
+  assert.ok(!drawio.includes('function'), 'в Draw.io нет кода функции');
+  [...parseXml(drawio).getElementsByTagName('mxCell')]
+    .map(c => c.getAttribute('style') || '')
+    .filter(s => s.includes('strokeColor='))
+    .forEach(s => assert.match(s, /strokeColor=#[0-9a-f]{6}/, `strokeColor: ${s}`));
+  // Нормализация тоже отсекает неизвестные значения до построения схемы.
+  const fixed = core.normalizeState(state);
+  assert.equal(fixed.opItems[0].link, core.ITEM_DEFAULTS.opItems.link);
+  assert.equal(fixed.autoCabs[0].uplink, core.ITEM_DEFAULTS.autoCabs.uplink);
+});
+
 test('SVG содержит блоки, линии, сигналы и легенду', () => {
   const m = core.buildScheme(sampleState());
   const doc = parseXml(core.toSvg(m));

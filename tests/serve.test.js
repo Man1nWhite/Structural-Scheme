@@ -1,7 +1,7 @@
 // Локальный сервер: не падает на кривых адресах и не отдаёт служебные файлы.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createServer } = require('../scripts/serve.js');
+const { createServer, resolveFile } = require('../scripts/serve.js');
 
 test('сервер переживает некорректные запросы и не отдаёт .git и node_modules', async (t) => {
   const server = createServer();
@@ -33,6 +33,53 @@ test('сервер переживает некорректные запросы 
 });
 
 
+test('сервер отвечает только GET и HEAD: остальным методам — 405 со списком Allow', async (t) => {
+  const server = createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => {
+    server.closeAllConnections();
+    server.close(resolve);
+  }));
+  const url = p => `http://127.0.0.1:${server.address().port}${p}`;
+  for (const method of ['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']) {
+    const res = await fetch(url('/'), { method });
+    assert.equal(res.status, 405, method);
+    assert.equal(res.headers.get('allow'), 'GET, HEAD', `Allow у ${method}`);
+    assert.equal(await res.text(), 'Method not allowed', `тело у ${method}`);
+  }
+  const head = await fetch(url('/'), { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.match(head.headers.get('content-type'), /^text\/html/);
+  assert.equal(await head.text(), '', 'HEAD без тела');
+  const headMissing = await fetch(url('/missing-file'), { method: 'HEAD' });
+  assert.equal(headMissing.status, 404);
+  assert.equal(await headMissing.text(), '', 'HEAD на 404 без тела');
+  const headHidden = await fetch(url('/.git/config'), { method: 'HEAD' });
+  assert.equal(headHidden.status, 403);
+  assert.equal(await headHidden.text(), '', 'HEAD на 403 без тела');
+});
+
+test('resolveFile работает при корне «/»: скрытые каталоги закрыты, выход за корень запрещён', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  // Раньше проверка startsWith(root + path.sep) при корне '/' давала 403 везде.
+  assert.equal(resolveFile('/package.json', '/').status, 200, 'файл внутри корня «/»');
+  assert.equal(resolveFile('/index.html', '/').status, 200);
+  assert.equal(resolveFile('/.git/config', '/').status, 403);
+  assert.equal(resolveFile('/node_modules/react/package.json', '/').status, 403);
+  assert.equal(resolveFile('/%00', '/').status, 400);
+  // Обычный корень: выход за него по-прежнему запрещён (слэш закодирован,
+  // иначе URL-парсер нормализовал бы путь раньше resolveFile).
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scheme-root-'));
+  assert.equal(resolveFile('/..%2fpackage.json', root).status, 403);
+  assert.equal(resolveFile('/index.html', root).status, 200);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('символические ссылки не открывают файлы вне корня и служебные каталоги', async (t) => {
   const fs = require('node:fs');
   const os = require('node:os');
@@ -46,10 +93,21 @@ test('символические ссылки не открывают файлы
   fs.writeFileSync(path.join(root, '.hidden', 'secret'), 'hidden');
   fs.writeFileSync(path.join(root, 'node_modules', 'secret'), 'modules');
   fs.writeFileSync(path.join(root, 'public.txt'), 'public');
-  fs.symlinkSync(path.join(tmp, 'secret'), path.join(root, 'outside.txt'));
-  fs.symlinkSync('.hidden', path.join(root, 'hidden-link'));
-  fs.symlinkSync('node_modules', path.join(root, 'modules-link'));
-  fs.symlinkSync('public.txt', path.join(root, 'public-link'));
+  try {
+    fs.symlinkSync(path.join(tmp, 'secret'), path.join(root, 'outside.txt'));
+    fs.symlinkSync('.hidden', path.join(root, 'hidden-link'));
+    fs.symlinkSync('node_modules', path.join(root, 'modules-link'));
+    fs.symlinkSync('public.txt', path.join(root, 'public-link'));
+  } catch (e) {
+    // На Windows символические ссылки требуют developer mode или прав администратора:
+    // пропускаем только эту проверку, на Linux/macOS она обязательна.
+    if (process.platform === 'win32' && ['EPERM', 'ENOTSUP', 'ENOSYS'].includes(e.code)) {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      t.skip('символические ссылки недоступны в этой учётной записи Windows (нужны developer mode / права администратора)');
+      return;
+    }
+    throw e;
+  }
   const server = createServer(root);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(() => { fs.rmSync(tmp, { recursive: true, force: true }); resolve(); })));

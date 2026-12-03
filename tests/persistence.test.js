@@ -68,6 +68,31 @@ test('загруженный проект сразу строится', () => {
   assert.equal(m.conns.length, 0, 'без серверной связь некуда вести');
 });
 
+test('перечислимые поля принимают только известные значения, остальное — по умолчанию', () => {
+  const bad = ['Wi-Fi', '', 'toString', 'constructor', '__proto__', 'DI', 'Витая пара '];
+  for (const v of bad) {
+    const s = core.normalizeState({
+      opItems: [{ id: 'o1', type: v, link: v }],
+      autoCabs: [{ id: 'a1', uplink: v }],
+    });
+    assert.equal(s.opItems[0].type, core.ITEM_DEFAULTS.opItems.type, `type «${v}» заменено`);
+    assert.equal(s.opItems[0].link, core.ITEM_DEFAULTS.opItems.link, `link «${v}» заменено`);
+    assert.equal(s.autoCabs[0].uplink, core.ITEM_DEFAULTS.autoCabs.uplink, `uplink «${v}» заменено`);
+    assert.deepEqual(core.parseState(core.serializeState(s)), s, `round-trip устойчив для «${v}»`);
+  }
+  // Известные значения сохраняются, включая «Без связи».
+  const ok = core.normalizeState({
+    opItems: [{ type: 'Принтер', link: 'Оптика' }, { type: 'Панель управления', link: 'KVM' }],
+    autoCabs: [{ uplink: core.UPLINK_NONE }, { uplink: 'Оптика' }],
+  });
+  assert.equal(ok.opItems[0].type, 'Принтер');
+  assert.equal(ok.opItems[0].link, 'Оптика');
+  assert.equal(ok.opItems[1].type, 'Панель управления');
+  assert.equal(ok.opItems[1].link, 'KVM');
+  assert.equal(ok.autoCabs[0].uplink, core.UPLINK_NONE);
+  assert.equal(ok.autoCabs[1].uplink, 'Оптика');
+});
+
 test('количества из чужого файла — целые неотрицательные числа', () => {
   const s = core.normalizeState({
     racks: [{ servers: -3 }, { servers: 'abc' }, { servers: '' }],

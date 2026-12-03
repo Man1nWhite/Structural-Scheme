@@ -155,6 +155,9 @@ test('RS-485 между шкафами включается из интерфе�
 
 test('экспорт SVG и Draw.io выдаёт корректные файлы', async () => {
   const app = await openApp();
+  // Хранилище пишется только после первого изменения пользователя: вносим
+  // изменение, чтобы сверить экспорт с тем, что реально сохранено в браузере.
+  await app.type(app.field('Название схемы'), 'Экспортная схема');
   await app.click(app.button('⬇ SVG'));
   await app.click(app.button('⬇ Draw.io'));
   assert.deepEqual(app.downloads.map(d => d.name), ['structural_scheme.svg', 'structural_scheme.drawio']);
@@ -256,6 +259,58 @@ test('при нехватке места копию нечитаемого пр�
   assert.match(app.$('[data-testid="storage-notice"]').textContent, /скачайте/);
   await app.click(app.button('Скачать копию'));
   assert.equal(await app.readBlob(app.downloads[0].blob), '{oops');
+  app.w.close();
+});
+
+test('начальное состояние не затирает нечитаемое сохранение до изменения пользователем', async () => {
+  const app = await openApp({ storage: { [core.STORAGE_KEY]: '{oops' } });
+  // Первый рендер с демо-проектом не пишет в хранилище: исходный текст на месте,
+  // резервная копия на месте, предупреждение показано.
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(app.w.localStorage.getItem(core.STORAGE_KEY), '{oops');
+  assert.equal(app.w.localStorage.getItem(core.STORAGE_BACKUP_KEY), '{oops');
+  assert.ok(app.$('[data-testid="storage-notice"]'));
+  // Явное изменение поля — первая запись в хранилище.
+  await app.type(app.field('Название схемы'), 'Новая схема');
+  assert.equal(app.stored().project.title, 'Новая схема');
+  app.w.close();
+});
+
+test('без резервной копии исходный текст защищён до явного действия', async () => {
+  const future = JSON.stringify({ format: core.FORMAT, version: core.FORMAT_VERSION + 1, data: [1, 2] });
+  const app = await openApp({
+    storage: { [core.STORAGE_KEY]: future },
+    prepare(w) {
+      const setItem = w.Storage.prototype.setItem;
+      w.Storage.prototype.setItem = function (key, value) {
+        if (key === core.STORAGE_BACKUP_KEY) throw new Error('Квота исчерпана');
+        return setItem.call(this, key, value);
+      };
+    },
+  });
+  assert.equal(app.w.localStorage.getItem(core.STORAGE_KEY), future, 'демо-проект не затёр хранилище');
+  app.dialogs.confirm = true;
+  await app.click(app.button('Начать заново'));
+  assert.notEqual(app.w.localStorage.getItem(core.STORAGE_KEY), future, 'явный сброс перезаписывает хранилище');
+  assert.equal(app.stored().project.title, core.PROJECT_DEFAULTS.title);
+  assert.equal(app.$('[data-testid="storage-notice"]'), null, 'после явного действия баннер скрыт');
+  app.w.close();
+});
+
+test('открытие проекта из файла убирает баннер нечитаемого сохранения', async () => {
+  const state = core.createDefaultState();
+  state.project.title = 'Из файла';
+  const app = await openApp({ storage: { [core.STORAGE_KEY]: '{oops' } });
+  assert.ok(app.$('[data-testid="storage-notice"]'));
+  const input = app.$('[data-testid="project-file"]');
+  const file = new app.w.File([core.serializeState(state)], 'p.json', { type: 'application/json' });
+  Object.defineProperty(input, 'files', { value: [file], configurable: true });
+  input.dispatchEvent(new app.w.Event('change', { bubbles: true }));
+  for (let i = 0; i < 100 && !app.svgTexts().includes('Из файла'); i++) await new Promise(r => setTimeout(r, 20));
+  assert.ok(app.svgTexts().includes('Из файла'));
+  assert.equal(app.$('[data-testid="storage-notice"]'), null, 'баннер скрыт после открытия проекта');
+  assert.equal(app.w.localStorage.getItem(core.STORAGE_BACKUP_KEY), '{oops', 'копия старых данных не удалена');
+  assert.equal(app.stored().project.title, 'Из файла');
   app.w.close();
 });
 
