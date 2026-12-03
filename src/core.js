@@ -1147,6 +1147,9 @@
     const blockVal = (title, lines) =>
       `<b>${hesc(title)}</b><hr size="1"/>` + lines.map(l => `<div style="text-align:left;">• ${hesc(l)}</div>`).join('');
     const blockStyle = f => `rounded=1;whiteSpace=wrap;html=1;fillColor=${f};strokeColor=#334155;verticalAlign=top;align=center;fontSize=10;fontColor=#111827;spacing=4;`;
+    // Решение по открытому вопросу роадмапа #1: узкие блоки в Draw.io показывают
+    // ПОЛНОЕ имя с переносом (whiteSpace=wrap), а не обрезок SVG — пользователь
+    // выбрал «ничего не теряем»; при длинных именах текст может выходить за ячейку.
     m.blocks.forEach(b => vtx('b_' + b.id, blockVal(b.name, b.lines), b.x, b.y, b.w, b.h, blockStyle(b.fill)));
 
     m.conns.forEach(c => {
