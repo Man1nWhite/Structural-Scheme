@@ -18,8 +18,8 @@
 | `src/app.js` | Интерфейс на React 18 + [htm](https://github.com/developit/htm) (шаблонные строки вместо JSX, Babel не нужен). |
 | `src/styles.css` | **Сгенерирован** Tailwind CSS 3 из классов в `src/shell.html` и `src/app.js`. Руками не править. |
 | `vendor/` | **Копии** React, ReactDOM и htm из `node_modules`. Руками не править. |
-| `tests/` | `node:test`; `app.test.js` — сквозные тесты собранной страницы в jsdom, `routing.test.js` — свойства чертежа. |
-| `scripts/` | `build.js` (сборка `index.html`), `vendor.js` (обновить `vendor/`), `serve.js` (локальный сервер). |
+| `tests/` | `node:test`; общий помощник — `helpers.js` (разбор XML, демо-проект, оракул `layoutProblems`). Карта: `app.test.js` — сквозные тесты собранной страницы в jsdom; `core.test.js` — утилиты модели (количества, `fit`/`wrapText`, `rasterScale`, `routeBand`, `makeResolvers`); `layout.test.js` — геометрия: блоки, помещения, высоты, порядок рядов; `persistence.test.js` — сохранение/загрузка, `normalizeState`/`serializeState`; `render.test.js` — SVG и Draw.io: корректность XML, подписи, экранирование; `routing.test.js` — свойства чертежа оракулом из `helpers.js`; `backup.test.js` — пины опорных маршрутов backup; `serve.test.js` — локальный сервер; `repo.test.js` — свежесть сборки и автономность страницы. |
+| `scripts/` | `build.js` (сборка `index.html`), `vendor.js` (обновить `vendor/`), `serve.js` (локальный сервер), `benchmark-routing.js` (замер модели и SVG плотного проекта без браузера). |
 
 ## Команды
 
@@ -28,9 +28,10 @@ npm ci              # один раз: зависимости для тесто�
 npm test            # все тесты; должны проходить перед каждым коммитом, ожидаемых падений нет
 npm run build       # пересобрать index.html — обязательный шаг после любой правки src/
 npm run build:css   # после добавления/удаления Tailwind-классов
+npm run build:all   # полная пересборка: Tailwind CSS + index.html одной командой
 npm run vendor      # после смены версий react/react-dom/htm в package.json
-node scripts/benchmark-routing.js  # замер модели и SVG плотного проекта, без отрисовки браузером
-npm start           # сервер на http://localhost:8000/ (0.0.0.0, порт — переменная PORT)
+npm run benchmark   # замер модели и SVG плотного проекта, без отрисовки браузером (scripts/benchmark-routing.js)
+npm start           # сервер на http://localhost:8000/; адрес — HOST (по умолчанию 0.0.0.0), порт — PORT (по умолчанию 8000)
 ```
 
 ## Правила
@@ -102,7 +103,11 @@ npm start           # сервер на http://localhost:8000/ (0.0.0.0, пор�
 `npm audit --omit=dev` здесь не проверяет цепочку сборки, а `|| true` скрывает любой результат.
 Для `postcss-selector-parser` используется совместимое исправление 6.1.5 через `overrides`; принимайте
 изменения этой цепочки только после побайтового сравнения `src/styles.css` до и после `npm run build:css`.
-Предупреждение braces GHSA-vfj7-8cjw-p6xm отозвано 23.10.2026; на 03.11.2026 аудит чистый.
+Предупреждение braces GHSA-vfj7-8cjw-p6xm отозвано 23.10.2026. Предупреждение
+GHSA-37g9-w4hg-h9qr про `ws` (8.0.0–8.22.2, транзитивная тестовая зависимость jsdom) закрыто
+03.12.2026 обычным `npm audit fix` без `--force`: ws 8.22.0 → 8.23.1 укладывается в диапазон
+`^8.18.0` самого jsdom, а `index.html` и `src/styles.css` не изменились ни байтом.
+На 03.12.2026 аудит чистый.
 Не делайте `npm audit fix --force` и не переходите на Tailwind 4 ради аудита: `@tailwindcss/cli` 4.3.3
 тоже зависит от `@parcel/watcher` 2.5.1 и braces. React 18 и его UMD-сборки — часть архитектуры;
 переход на React 19 требует отдельного решения об изменении сборки, а не простого обновления версии.
