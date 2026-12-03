@@ -312,6 +312,65 @@ test('RS-485 между рядами делит верхнюю грань с а�
   });
 });
 
+// Контрпример к удвоению счётчиков ожидания в routeBand: одно и то же ребро
+// смежности возникает из двух правил (и верхние, и нижние точки пары попадают
+// в отрезок counterpart-а), поэтому обратные списки — множества. Точные
+// дорожки сверены с реализацией до оптимизации (перебор 840 раскладок).
+const counterBand = [
+  { x1: 237.3, x2: 352.9, top: [308.8, 345.8, 318], bot: [275.8333333333333] },
+  { x1: 221, x2: 867.4, top: [356.4, 612.7, 650.5], bot: [436.4666666666667] },
+  { x1: 518.1, x2: 846.4, top: [682.25], bot: [674.3] },
+  { x1: 286.6, x2: 1068.1, top: [842, 439.8], bot: [547.1] },
+  { x1: 1789.2, x2: 2326.6, top: [1953], bot: [2203.8, 2122.6] },
+  { x1: 1711, x2: 2029.1, top: [1970.4, 1886.6], bot: [1944.4] },
+  { x1: 1474.2, x2: 1692.2, top: [1509.6, 1476.3], bot: [1546.9] },
+];
+
+// Свойства раскладки полос: детерминизм и отсутствие наложений на дорожке.
+// Генератор детерминированный и независим от core.
+function bandRandom(seed) {
+  let s = seed;
+  const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  return (n) => Array.from({ length: n }, () => {
+    const x1 = Math.round(rnd() * 2000) / 10, x2 = x1 + 10 + Math.round(rnd() * 900) / 10;
+    const top = [], bot = [];
+    const k = 1 + Math.floor(rnd() * 3);
+    for (let i = 0; i < k; i++) {
+      const x = Math.round((x1 + rnd() * (x2 - x1)) * 10) / 10;
+      (rnd() < 0.5 ? top : bot).push(x);
+    }
+    if (!top.length) top.push((x1 + x2) / 2);
+    if (!bot.length) bot.push((x1 + x2) / 3);
+    return { x1, x2, top, bot, track: 0 };
+  });
+}
+
+test('routeBand: точные дорожки контрпримера и свойства раскладки полос', () => {
+  for (const hard of [false, true]) {
+    const copies = counterBand.map(h => ({ ...h, top: [...h.top], bot: [...h.bot] }));
+    assert.equal(core.routeBand(copies, { hard }), 3, 'число дорожек контрпримера');
+    assert.deepEqual(copies.map(h => h.track), [0, 1, 0, 2, 1, 0, 0], 'дорожки контрпримера');
+  }
+  for (const seed of [11, 23, 47]) {
+    const next = bandRandom(seed);
+    for (const n of [9, 30]) for (const hard of [false, true]) {
+      const band = next(n);
+      const a = band.map(h => ({ ...h, top: [...h.top], bot: [...h.bot] }));
+      const b = band.map(h => ({ ...h, top: [...h.top], bot: [...h.bot] }));
+      const ta = core.routeBand(a, { hard });
+      const tb = core.routeBand(b, { hard });
+      assert.equal(ta, tb, `детерминизм: seed=${seed} n=${n} hard=${hard}`);
+      assert.deepEqual(a.map(h => h.track), b.map(h => h.track), 'повторный расчёт совпадает');
+      // Две линии на одной дорожке не пересекаются (с запасом 4 px, как в busy).
+      a.forEach((p, i) => a.forEach((q, j) => {
+        if (i >= j || p.track !== q.track) return;
+        assert.ok(p.x2 + 4 < q.x1 || q.x2 + 4 < p.x1,
+          `линии ${i} и ${j} пересекаются на дорожке ${p.track} (seed=${seed} n=${n} hard=${hard})`);
+      }));
+    }
+  }
+});
+
 test('отвод RS-485 не сдвигает закреплённый конец на шкафу', () => {
   const next = makeRandom(11);
   let state;

@@ -344,43 +344,73 @@
     const n = hs.length;
     hs.forEach(h => { h.track = -1; });
     if (!n) return 0;
+    // Прямые и обратные смежности: soft[i] — кто должен пойти выше при
+    // установке i; softRev[j] — для кого j является причиной подняться.
+    // Обратные списки позволяют поддерживать счётчики «сколько ещё ждут»
+    // за O(1) на установку вместо обхода множеств на каждом шаге. Обратные
+    // списки — множества: одно и то же ребро может появиться и по правилу
+    // верхних, и по правилу нижних точек, а счётчик не должен уменьшиться дважды.
     const soft = hs.map(() => new Set()), must = hs.map(() => new Set());
+    const softRev = hs.map(() => new Set()), mustRev = hs.map(() => new Set());
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
       if (i === j) continue;
       const A = hs[i], B = hs[j], inside = x => x > A.x1 && x < A.x2;
-      if (B.top.some(inside)) soft[i].add(j);
-      if (B.bot.some(inside)) soft[j].add(i);
+      if (B.top.some(inside)) { soft[i].add(j); softRev[j].add(i); }
+      if (B.bot.some(inside)) { soft[j].add(i); softRev[i].add(j); }
       // Встречные вертикали на конце пролёта: уходящая вверх линия должна
       // быть выше приходящей снизу, иначе их участки у грани совпадут.
-      if (hard && A.bot.some(x => B.top.some(y => Math.abs(x - y) < 0.5))) must[i].add(j);
+      if (hard && A.bot.some(x => B.top.some(y => Math.abs(x - y) < 0.5))) {
+        must[i].add(j); mustRev[j].add(i);
+      }
     }
-    const span = i => hs[i].x2 - hs[i].x1;
-    const waiting = (set, placed) => { let count = 0; set.forEach(j => { if (!placed[j]) count++; }); return count; };
-    const before = (a, b) => {
-      for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k] < b[k];
-      return false;
-    };
+    const spans = hs.map(h => h.x2 - h.x1);
     const run = (sign) => {
       const track = new Array(n).fill(-1), placed = new Array(n).fill(false);
+      // Сколько ещё не установлено членов каждого множества: при установке
+      // линии уменьшаем счётчики всех, кто её ждёт (обратные списки).
+      const mustWait = must.map(s => s.size), softWait = soft.map(s => s.size);
+      // По трекy — отрезки [x1, x2+4] установленных линий: занятость трека
+      // проверяется без обхода всех n линий.
+      const byTrack = [];
       for (let s = 0; s < n; s++) {
-        let best = -1, bestKey = null;
+        // Следующая линия: лексикографический порядок [mustWait, softWait,
+        // sign*span, индекс]. Сравнение поэлементное, без массива ключа, —
+        // порядок идентичен старому (при равенстве побеждает меньший индекс).
+        let best = -1, bw1 = 0, bw2 = 0, bsp = 0;
         for (let i = 0; i < n; i++) {
           if (placed[i]) continue;
-          const key = [waiting(must[i], placed), waiting(soft[i], placed), sign * span(i)];
-          if (best < 0 || before(key, bestKey)) { best = i; bestKey = key; }
+          const w1 = mustWait[i], w2 = softWait[i], sp = sign * spans[i];
+          if (best < 0 || w1 < bw1 || (w1 === bw1 && (w2 < bw2 || (w2 === bw2 && sp < bsp)))) {
+            best = i; bw1 = w1; bw2 = w2; bsp = sp;
+          }
         }
         placed[best] = true;
+        mustRev[best].forEach(i => { mustWait[i]--; });
+        softRev[best].forEach(i => { softWait[i]--; });
         let t = 0;
         const raise = j => { if (track[j] >= 0) t = Math.max(t, track[j] + 1); };
         soft[best].forEach(raise); must[best].forEach(raise);
         const h = hs[best];
-        const busy = tt => hs.some((o, k) => k !== best && track[k] === tt && !(o.x2 + 4 < h.x1 || o.x1 > h.x2 + 4));
-        while (busy(t)) t++;
+        const lo = h.x1, hi = h.x2 + 4;
+        for (;;) {
+          const list = byTrack[t];
+          let free = true;
+          if (list) for (let k = 0; k < list.length; k++) {
+            if (!(list[k][1] < lo || list[k][0] > hi)) { free = false; break; }
+          }
+          if (free) break;
+          t++;
+        }
         track[best] = t;
+        (byTrack[t] = byTrack[t] || []).push([lo, hi]);
       }
       return { track, tracks: Math.max(...track) + 1 };
     };
-    const a = run(1), b = run(-1), best = b.tracks < a.tracks ? b : a;
+    const a = run(1);
+    // Если первое направление уместилось в одну дорожку, второе не может быть
+    // лучше (у любого раскладки не меньше одной дорожки) — второй проход не нужен.
+    const b = a.tracks > 1 ? run(-1) : a;
+    const best = b.tracks < a.tracks ? b : a;
     hs.forEach((h, i) => { h.track = best.track[i]; });
     return best.tracks;
   }
