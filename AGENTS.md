@@ -18,7 +18,7 @@
 | `src/app.js` | Интерфейс на React 18 + [htm](https://github.com/developit/htm) (шаблонные строки вместо JSX, Babel не нужен). |
 | `src/styles.css` | **Сгенерирован** Tailwind CSS 3 из классов в `src/shell.html` и `src/app.js`. Руками не править. |
 | `vendor/` | **Копии** React, ReactDOM и htm из `node_modules`. Руками не править. |
-| `tests/` | `node:test`; общий помощник — `helpers.js` (разбор XML, демо-проект, оракул `layoutProblems`). Карта: `app.test.js` — сквозные тесты собранной страницы в jsdom; `core.test.js` — утилиты модели (количества, `fit`/`wrapText`, `rasterScale`, `routeBand`, `makeResolvers`); `layout.test.js` — геометрия: блоки, помещения, высоты, порядок рядов; `persistence.test.js` — сохранение/загрузка, `normalizeState`/`serializeState`; `render.test.js` — SVG и Draw.io: корректность XML, подписи, экранирование; `routing.test.js` — свойства чертежа оракулом из `helpers.js`; `backup.test.js` — пины опорных маршрутов backup; `serve.test.js` — локальный сервер; `repo.test.js` — свежесть сборки и автономность страницы. |
+| `tests/` | `node:test`; общий помощник — `helpers.js` (разбор XML, демо-проект, оракул `layoutProblems`). Карта: `app.test.js` — сквозные тесты собранной страницы в jsdom; `core.test.js` — утилиты модели (количества, `fit`/`wrapText`, `rasterScale`, `routeBand`, `makeResolvers`); `layout.test.js` — геометрия: блоки, помещения, высоты, порядок рядов; `persistence.test.js` — сохранение/загрузка, `normalizeState`/`serializeState`; `render.test.js` — SVG и Draw.io: корректность XML, подписи, экранирование; `routing.test.js` — свойства чертежа оракулом из `helpers.js`; `backup.test.js` — пины опорных маршрутов backup; `serve.test.js` — локальный сервер; `repo.test.js` — свежесть сборки и автономность страницы; `benchmark.test.js` — валидность профилей бенчмарка (плотный проект, дефекты чертежа, адекватность замеров — без порогов времени). |
 | `scripts/` | `build.js` (сборка `index.html`), `vendor.js` (обновить `vendor/`), `serve.js` (локальный сервер), `benchmark-routing.js` (замер модели и SVG плотного проекта без браузера). |
 
 ## Команды
@@ -30,7 +30,7 @@ npm run build       # пересобрать index.html — обязательн
 npm run build:css   # после добавления/удаления Tailwind-классов
 npm run build:all   # полная пересборка: Tailwind CSS + index.html одной командой
 npm run vendor      # после смены версий react/react-dom/htm в package.json
-npm run benchmark   # замер модели и SVG плотного проекта, без отрисовки браузером (scripts/benchmark-routing.js)
+npm run benchmark   # замер модели и SVG двух профилей: «широкий лист» и «плотный лист» (scripts/benchmark-routing.js; валидность — tests/benchmark.test.js)
 npm start           # сервер на http://localhost:8000/; адрес — HOST (по умолчанию 0.0.0.0), порт — PORT (по умолчанию 8000)
 ```
 
@@ -64,6 +64,14 @@ npm start           # сервер на http://localhost:8000/; адрес — H
   (`blocksPerRow` → `clampPerRow`), иначе чужие файлы растянут лист.
 - **Ссылки между элементами** (`target`, `netTarget`, `rs485Target`) могут указывать на удалённые элементы —
   всегда разрешайте их через `makeResolvers`.
+- **Точка входа изменений состояния — `setState(next, key)` в `src/app.js`** (reducer с историей
+  отмены/возврата: Ctrl+Z / Ctrl+Shift+Z, Ctrl+Y). `key` сливает последовательные правки одного поля
+  в один шаг отмены; добавление/удаление строк, открытие и сброс проекта — всегда отдельные шаги.
+  Автосохранение пропускает начальное состояние только до первого изменения пользователя
+  (`touched` в истории). Не обходите `setState` прямым dispatch.
+- **Таблицы вкладок прокручиваются по горизонтали**: обёртка `overflow-x-auto` и сетки
+  `min-w-[760px]` (вкладка «Шкафы автоматики» — строки фиксированной ширины). После добавления
+  Tailwind-классов не забывайте `npm run build:css`.
 - **Связь сверху у шкафа автоматики** — поле `uplink`: «Витая пара», «Оптика» или `UPLINK_NONE`
   («Без связи»). Для «Без связи» линия к сетевому шкафу не строится, связь шкаф-шкаф от этого не зависит.
   Список для интерфейса — `AUTO_UPLINK_OPTIONS`; не заменяйте его на `AUTO_UPLINKS`.

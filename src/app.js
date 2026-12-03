@@ -6,7 +6,7 @@
  */
 (function () {
   'use strict';
-  const { useState, useEffect, useMemo, useRef } = React;
+  const { useState, useEffect, useMemo, useReducer, useRef } = React;
   const html = htm.bind(React.createElement);
   const C = window.SchemeCore;
 
@@ -50,6 +50,42 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }
 
+  // ---------- История отмены/возврата ----------
+  // История живёт внутри reducer и чистая: React 18 вправе вызывать его дважды.
+  // Последовательные правки одного поля (key) сливаются в один шаг отмены —
+  // набор текста, зажим значения при потере фокуса; другие правки, добавление
+  // и удаление строк — всегда отдельные шаги. Снимки — неизменяемые объекты
+  // состояния (все мутации создают новые), копирование не нужно.
+  const HISTORY_MAX = 100;
+  function historyReducer(h, action) {
+    if (action.type === 'change') {
+      const next = typeof action.next === 'function' ? action.next(h.state) : action.next;
+      if (next === h.state) return h;
+      const merge = action.key !== undefined && action.key === h.lastKey && h.past.length > 0;
+      return {
+        state: next, touched: true,
+        past: merge ? h.past : [...h.past, h.state].slice(-HISTORY_MAX),
+        future: [], lastKey: action.key === undefined ? null : action.key,
+      };
+    }
+    if (action.type === 'undo') {
+      if (!h.past.length) return h;
+      return {
+        state: h.past[h.past.length - 1], touched: h.touched,
+        past: h.past.slice(0, -1), future: [h.state, ...h.future].slice(0, HISTORY_MAX), lastKey: null,
+      };
+    }
+    if (action.type === 'redo') {
+      if (!h.future.length) return h;
+      const [next, ...rest] = h.future;
+      return {
+        state: next, touched: h.touched,
+        past: [...h.past, h.state].slice(-HISTORY_MAX), future: rest, lastKey: null,
+      };
+    }
+    return h;
+  }
+
   // ---------- UI-атомы ----------
   const Inp = (p) => html`<input ...${p} className=${'border border-gray-300 rounded px-2 py-1 text-sm w-full ' + (p.className || '')} />`;
   const Num = (p) => html`<input type="number" min="0" max=${C.COUNT_MAX} step="1" ...${p} className="border border-gray-300 rounded px-2 py-1 text-sm w-16" />`;
@@ -77,7 +113,12 @@
   function SchemeGenerator() {
     const [tab, setTab] = useState('project');
     const [boot] = useState(loadInitialState);
-    const [state, setState] = useState(boot.state);
+    const [hist, dispatchHistory] = useReducer(historyReducer, boot.state,
+      (initial) => ({ state: initial, past: [], future: [], lastKey: null, touched: false }));
+    const state = hist.state;
+    // Единственная точка входа изменений: история, слияние шагов и автосохранение
+    // привязаны к ней. key сливает последовательные правки одного поля в один шаг.
+    const setState = (next, key) => dispatchHistory({ type: 'change', next, key });
     const [unreadable, setUnreadable] = useState(boot.unreadable);
     const fileInput = useRef(null);
     const { project, opItems, racks, netCabs, autoCabs } = state;
@@ -86,17 +127,38 @@
     // сохранение не должно затираться демо-проектом, даже если резервная копия
     // не удалась (квота). Первая запись — после явного изменения состояния
     // пользователем (правка формы, «Открыть проект», «Начать заново»).
+    // touched остаётся true и после отмены: возврат отмены к демо-проекту —
+    // это явное действие пользователя, хранилище должно обновиться.
     useEffect(() => {
-      if (state === boot.state) return;
+      if (!hist.touched && state === boot.state) return;
       saveToStorage(state);
-    }, [state, boot.state]);
+    }, [hist.touched, state, boot.state]);
+
+    // Ctrl+Z / Ctrl+Shift+Z (Cmd на Mac), плюс Ctrl+Y — отмена и возврат.
+    // В текстовых полях работает собственная отмена браузера, туда не вмешаемся.
+    // Слушатель не зависит от состояния: dispatch стабилен, устаревших замыканий нет.
+    useEffect(() => {
+      const onKey = (e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+        const k = String(e.key || '').toLowerCase();
+        if (k !== 'z' && k !== 'y') return;
+        const t = e.target;
+        const tag = t && t.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || (t && t.isContentEditable)) return;
+        e.preventDefault();
+        dispatchHistory({ type: (e.shiftKey || k === 'y') ? 'redo' : 'undo' });
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }, []);
 
     const model = useMemo(() => C.buildScheme(state), [state]);
     const svg = useMemo(() => C.toSvg(model), [model]);
     const { effTarget, effNet, effAutoTarget } = C.makeResolvers(state);
 
     // ---------- Изменение состояния ----------
-    const setProject = (patch) => setState(s => ({ ...s, project: { ...s.project, ...patch } }));
+    const setProject = (patch) => setState(s => ({ ...s, project: { ...s.project, ...patch } }),
+      'project:' + Object.keys(patch).sort().join('+'));
     const bindText = (field) => ({ value: project[field], onChange: e => setProject({ [field]: e.target.value }) });
     const bindCheck = (field) => ({ checked: project[field], onChange: e => setProject({ [field]: e.target.checked }) });
     // Блоков в ряду: во время правки разрешена и пустая строка (пользователь
@@ -107,7 +169,8 @@
       onBlur: e => setProject({ blocksPerRow: String(C.clampPerRow(e.target.value)) }),
     };
     const upd = (key) => (id, field, value) =>
-      setState(s => ({ ...s, [key]: s[key].map(x => x.id === id ? { ...x, [field]: value } : x) }));
+      setState(s => ({ ...s, [key]: s[key].map(x => x.id === id ? { ...x, [field]: value } : x) }),
+        key + ':' + id + ':' + field);
     const del = (key) => (id) => setState(s => ({ ...s, [key]: s[key].filter(x => x.id !== id) }));
     const add = (key, factory) => () => setState(s => ({ ...s, [key]: [...s[key], factory(s)] }));
     const updOp = upd('opItems'), updRack = upd('racks'), updNet = upd('netCabs'), updAuto = upd('autoCabs');
@@ -245,38 +308,42 @@
               <${Inp} className="w-64" aria-label="Название щита КВМ-удлинителей" ...${bindText('kvmPanelName')} />
             </div>`}
         </div>
-        <div className="grid grid-cols-12 gap-2 text-xs font-semibold text-gray-500 mb-1 px-1">
-          <div className="col-span-3">Название</div><div className="col-span-2">Тип</div>
-          <div className="col-span-2">Связь</div><div className="col-span-3">Куда</div>
-          <div>KVM→щит</div><div></div>
+        <div className="overflow-x-auto">
+          <div className="min-w-[760px]">
+            <div className="grid grid-cols-12 gap-2 text-xs font-semibold text-gray-500 mb-1 px-1">
+              <div className="col-span-3">Название</div><div className="col-span-2">Тип</div>
+              <div className="col-span-2">Связь</div><div className="col-span-3">Куда</div>
+              <div>KVM→щит</div><div></div>
+            </div>
+            ${opItems.map((it, row) => {
+              // Цель — щит КВМ: тип связи не влияет на линию (KVM-удлинитель),
+              // поэтому поле «Связь» отключено и показывает KVM; само значение
+              // it.link сохраняется и возвращается при смене цели.
+              const onPanel = effTarget(it.target, true) === C.KVM_PANEL_ID;
+              return html`
+              <div key=${it.id} className="grid grid-cols-12 gap-2 items-center mb-1">
+                <div className="col-span-3"><${Inp} aria-label=${rowLabel(it, row, 'Название')} value=${it.name} onChange=${e => updOp(it.id, 'name', e.target.value)} /></div>
+                <div className="col-span-2">
+                  <${Sel} aria-label=${rowLabel(it, row, 'Тип')} value=${it.type} onChange=${e => updOp(it.id, 'type', e.target.value)}>${options(C.OP_TYPES)}<//>
+                </div>
+                <div className="col-span-2">
+                  ${onPanel
+                    ? html`<${Sel} aria-label=${rowLabel(it, row, 'Связь')} value="KVM" disabled><option value="KVM">KVM</option><//>`
+                    : html`<${Sel} aria-label=${rowLabel(it, row, 'Связь')} value=${it.link} onChange=${e => updOp(it.id, 'link', e.target.value)}>${options(C.OP_LINKS)}<//>`}
+                </div>
+                <div className="col-span-3">
+                  ${targetSelect(effTarget(it.target, true), e => updOp(it.id, 'target', e.target.value), true, rowLabel(it, row, 'Куда'))}
+                </div>
+                <div>
+                  ${project.kvmPanel && !onPanel
+                    ? html`<${Chk} aria-label=${rowLabel(it, row, 'KVM к щиту')} checked=${it.kvmToPanel} onChange=${e => updOp(it.id, 'kvmToPanel', e.target.checked)} />`
+                    : html`<${Dash} />`}
+                </div>
+                <${DelBtn} label=${rowLabel(it, row, 'Удалить')} onClick=${() => del('opItems')(it.id)} />
+              </div>`;
+            })}
+          </div>
         </div>
-        ${opItems.map((it, row) => {
-          // Цель — щит КВМ: тип связи не влияет на линию (KVM-удлинитель),
-          // поэтому поле «Связь» отключено и показывает KVM; само значение
-          // it.link сохраняется и возвращается при смене цели.
-          const onPanel = effTarget(it.target, true) === C.KVM_PANEL_ID;
-          return html`
-          <div key=${it.id} className="grid grid-cols-12 gap-2 items-center mb-1">
-            <div className="col-span-3"><${Inp} aria-label=${rowLabel(it, row, 'Название')} value=${it.name} onChange=${e => updOp(it.id, 'name', e.target.value)} /></div>
-            <div className="col-span-2">
-              <${Sel} aria-label=${rowLabel(it, row, 'Тип')} value=${it.type} onChange=${e => updOp(it.id, 'type', e.target.value)}>${options(C.OP_TYPES)}<//>
-            </div>
-            <div className="col-span-2">
-              ${onPanel
-                ? html`<${Sel} aria-label=${rowLabel(it, row, 'Связь')} value="KVM" disabled><option value="KVM">KVM</option><//>`
-                : html`<${Sel} aria-label=${rowLabel(it, row, 'Связь')} value=${it.link} onChange=${e => updOp(it.id, 'link', e.target.value)}>${options(C.OP_LINKS)}<//>`}
-            </div>
-            <div className="col-span-3">
-              ${targetSelect(effTarget(it.target, true), e => updOp(it.id, 'target', e.target.value), true, rowLabel(it, row, 'Куда'))}
-            </div>
-            <div>
-              ${project.kvmPanel && !onPanel
-                ? html`<${Chk} aria-label=${rowLabel(it, row, 'KVM к щиту')} checked=${it.kvmToPanel} onChange=${e => updOp(it.id, 'kvmToPanel', e.target.checked)} />`
-                : html`<${Dash} />`}
-            </div>
-            <${DelBtn} label=${rowLabel(it, row, 'Удалить')} onClick=${() => del('opItems')(it.id)} />
-          </div>`;
-        })}
         <${AddBtn} onClick=${add('opItems', C.newOpItem)}>Добавить<//>
       </div>`;
 
@@ -284,41 +351,49 @@
       <div className="space-y-6">
         <div>
           <h3 className="font-semibold text-sm mb-2">Серверные стойки</h3>
-          <div className="grid grid-cols-12 gap-2 text-xs font-semibold text-gray-500 mb-1 px-1">
-            <div className="col-span-4">Название</div><div>Серверов</div><div className="col-span-3">Подключение к</div>
-            <div>KVM</div><div>NTP</div><div>ИБП</div><div></div>
+          <div className="overflow-x-auto">
+            <div className="min-w-[760px]">
+              <div className="grid grid-cols-12 gap-2 text-xs font-semibold text-gray-500 mb-1 px-1">
+                <div className="col-span-4">Название</div><div>Серверов</div><div className="col-span-3">Подключение к</div>
+                <div>KVM</div><div>NTP</div><div>ИБП</div><div></div>
+              </div>
+              ${racks.map((r, row) => html`
+                <div key=${r.id} className="grid grid-cols-12 gap-2 items-center mb-1">
+                  <div className="col-span-4"><${Inp} aria-label=${rowLabel(r, row, 'Название')} value=${r.name} onChange=${e => updRack(r.id, 'name', e.target.value)} /></div>
+                  <div><${Num} aria-label=${rowLabel(r, row, 'Серверов')} value=${r.servers} onChange=${e => updRack(r.id, 'servers', C.toCount(e.target.value))} /></div>
+                  <div className="col-span-3">${netSelect(effNet(r.netTarget), e => updRack(r.id, 'netTarget', e.target.value), rowLabel(r, row, 'Подключение к'))}</div>
+                  <div><${Chk} aria-label=${rowLabel(r, row, 'KVM')} checked=${r.kvm} title="Стойка подключается к щиту КВМ-удлинителей (вкладка «Операторная»)"
+                    onChange=${e => updRack(r.id, 'kvm', e.target.checked)} /></div>
+                  <div><${Chk} aria-label=${rowLabel(r, row, 'NTP')} checked=${r.ntp} onChange=${e => updRack(r.id, 'ntp', e.target.checked)} /></div>
+                  <div><${Chk} aria-label=${rowLabel(r, row, 'ИБП')} checked=${r.ups} onChange=${e => updRack(r.id, 'ups', e.target.checked)} /></div>
+                  <${DelBtn} label=${rowLabel(r, row, 'Удалить')} onClick=${() => del('racks')(r.id)} />
+                </div>`)}
+            </div>
           </div>
-          ${racks.map((r, row) => html`
-            <div key=${r.id} className="grid grid-cols-12 gap-2 items-center mb-1">
-              <div className="col-span-4"><${Inp} aria-label=${rowLabel(r, row, 'Название')} value=${r.name} onChange=${e => updRack(r.id, 'name', e.target.value)} /></div>
-              <div><${Num} aria-label=${rowLabel(r, row, 'Серверов')} value=${r.servers} onChange=${e => updRack(r.id, 'servers', C.toCount(e.target.value))} /></div>
-              <div className="col-span-3">${netSelect(effNet(r.netTarget), e => updRack(r.id, 'netTarget', e.target.value), rowLabel(r, row, 'Подключение к'))}</div>
-              <div><${Chk} aria-label=${rowLabel(r, row, 'KVM')} checked=${r.kvm} title="Стойка подключается к щиту КВМ-удлинителей (вкладка «Операторная»)"
-                onChange=${e => updRack(r.id, 'kvm', e.target.checked)} /></div>
-              <div><${Chk} aria-label=${rowLabel(r, row, 'NTP')} checked=${r.ntp} onChange=${e => updRack(r.id, 'ntp', e.target.checked)} /></div>
-              <div><${Chk} aria-label=${rowLabel(r, row, 'ИБП')} checked=${r.ups} onChange=${e => updRack(r.id, 'ups', e.target.checked)} /></div>
-              <${DelBtn} label=${rowLabel(r, row, 'Удалить')} onClick=${() => del('racks')(r.id)} />
-            </div>`)}
           ${!project.kvmPanel && racks.some(r => r.kvm) && html`
             <p className="text-xs text-amber-700 mt-1">Линия KVM от стойки строится только при включённом «Щите КВМ-удлинителей» — включите его на вкладке «Операторная».</p>`}
           <${AddBtn} onClick=${add('racks', C.newRack)}>Добавить стойку<//>
         </div>
         <div>
           <h3 className="font-semibold text-sm mb-2">Сетевые шкафы</h3>
-          <div className="grid grid-cols-12 gap-2 text-xs font-semibold text-gray-500 mb-1 px-1">
-            <div className="col-span-4">Название</div><div>Комм.</div><div>МЭ</div><div className="col-span-2">Опт. кроссы</div>
-            <div className="col-span-2">Внешняя связь</div><div>ИБП</div><div></div>
+          <div className="overflow-x-auto">
+            <div className="min-w-[760px]">
+              <div className="grid grid-cols-12 gap-2 text-xs font-semibold text-gray-500 mb-1 px-1">
+                <div className="col-span-4">Название</div><div>Комм.</div><div>МЭ</div><div className="col-span-2">Опт. кроссы</div>
+                <div className="col-span-2">Внешняя связь</div><div>ИБП</div><div></div>
+              </div>
+              ${netCabs.map((c, row) => html`
+                <div key=${c.id} className="grid grid-cols-12 gap-2 items-center mb-1">
+                  <div className="col-span-4"><${Inp} aria-label=${rowLabel(c, row, 'Название')} value=${c.name} onChange=${e => updNet(c.id, 'name', e.target.value)} /></div>
+                  <div><${Num} aria-label=${rowLabel(c, row, 'Коммутаторов')} value=${c.switches} onChange=${e => updNet(c.id, 'switches', C.toCount(e.target.value))} /></div>
+                  <div><${Num} aria-label=${rowLabel(c, row, 'Межсетевых экранов')} value=${c.fw} onChange=${e => updNet(c.id, 'fw', C.toCount(e.target.value))} /></div>
+                  <div className="col-span-2"><${Num} aria-label=${rowLabel(c, row, 'Оптических кроссов')} value=${c.cross} onChange=${e => updNet(c.id, 'cross', C.toCount(e.target.value))} /></div>
+                  <div className="col-span-2"><${Chk} aria-label=${rowLabel(c, row, 'Внешняя связь')} checked=${c.external} onChange=${e => updNet(c.id, 'external', e.target.checked)} /></div>
+                  <div><${Chk} aria-label=${rowLabel(c, row, 'ИБП')} checked=${c.ups} onChange=${e => updNet(c.id, 'ups', e.target.checked)} /></div>
+                  <${DelBtn} label=${rowLabel(c, row, 'Удалить')} onClick=${() => del('netCabs')(c.id)} />
+                </div>`)}
+            </div>
           </div>
-          ${netCabs.map((c, row) => html`
-            <div key=${c.id} className="grid grid-cols-12 gap-2 items-center mb-1">
-              <div className="col-span-4"><${Inp} aria-label=${rowLabel(c, row, 'Название')} value=${c.name} onChange=${e => updNet(c.id, 'name', e.target.value)} /></div>
-              <div><${Num} aria-label=${rowLabel(c, row, 'Коммутаторов')} value=${c.switches} onChange=${e => updNet(c.id, 'switches', C.toCount(e.target.value))} /></div>
-              <div><${Num} aria-label=${rowLabel(c, row, 'Межсетевых экранов')} value=${c.fw} onChange=${e => updNet(c.id, 'fw', C.toCount(e.target.value))} /></div>
-              <div className="col-span-2"><${Num} aria-label=${rowLabel(c, row, 'Оптических кроссов')} value=${c.cross} onChange=${e => updNet(c.id, 'cross', C.toCount(e.target.value))} /></div>
-              <div className="col-span-2"><${Chk} aria-label=${rowLabel(c, row, 'Внешняя связь')} checked=${c.external} onChange=${e => updNet(c.id, 'external', e.target.checked)} /></div>
-              <div><${Chk} aria-label=${rowLabel(c, row, 'ИБП')} checked=${c.ups} onChange=${e => updNet(c.id, 'ups', e.target.checked)} /></div>
-              <${DelBtn} label=${rowLabel(c, row, 'Удалить')} onClick=${() => del('netCabs')(c.id)} />
-            </div>`)}
           <${AddBtn} onClick=${add('netCabs', C.newNetCab)}>Добавить сетевой шкаф<//>
         </div>
       </div>`;

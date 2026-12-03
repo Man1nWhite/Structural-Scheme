@@ -575,6 +575,102 @@ test('подсказка про KVM-стойку видна, пока щит К�
   app.w.close();
 });
 
+const pressKey = (app, init) => app.w.dispatchEvent(new app.w.KeyboardEvent('keydown',
+  Object.assign({ key: 'z', ctrlKey: true, bubbles: true, cancelable: true }, init)));
+// Короткая пауза, чтобы React доработал диспетчеризированное событие (не условие).
+const flush = () => new Promise(r => setTimeout(r, 40));
+const storedTitle = (app) => { const s = app.stored(); return s && s.project && s.project.title; };
+
+test('Ctrl+Z отменяет правку проекта, Ctrl+Shift+Z возвращает', async () => {
+  const app = await openApp();
+  const title = app.field('Название схемы');
+  const before = title.value;
+  await app.type(title, 'Другое название');
+  assert.ok(await waitFor(() => app.svgTexts().includes('Другое название')), 'правка видна на схеме');
+  assert.ok(await waitFor(() => storedTitle(app) === 'Другое название'), 'правка попала в автосохранение');
+  pressKey(app);
+  assert.ok(await waitFor(() => app.field('Название схемы').value === before), 'Ctrl+Z вернул значение');
+  assert.ok(await waitFor(() => storedTitle(app) === before), 'отмена попал в автосохранение');
+  pressKey(app, { shiftKey: true });
+  assert.ok(await waitFor(() => app.field('Название схемы').value === 'Другое название'), 'Ctrl+Shift+Z вернул правку');
+  assert.ok(await waitFor(() => storedTitle(app) === 'Другое название'));
+  assert.deepEqual(app.errors, []);
+  app.w.close();
+});
+
+test('набор текста в одном поле — один шаг отмены', async () => {
+  const app = await openApp();
+  const title = app.field('Название схемы');
+  const before = title.value;
+  await app.type(title, before + ' А');
+  await app.type(title, before + ' АБ');
+  await app.type(title, before + ' АБВ');
+  assert.ok(await waitFor(() => storedTitle(app) === before + ' АБВ'), 'три ввода сохранены');
+  pressKey(app);
+  assert.ok(await waitFor(() => app.field('Название схемы').value === before), 'один откат снял все три ввода');
+  assert.ok(await waitFor(() => storedTitle(app) === before), 'откат попал в автосохранение');
+  // После отмены новая правка того же поля начинает новый шаг истории.
+  await app.type(title, before + ' Г');
+  pressKey(app);
+  assert.ok(await waitFor(() => app.field('Название схемы').value === before), 'новая правка отменяется отдельно');
+  app.w.close();
+});
+
+test('правка после отмены очищает историю возврата', async () => {
+  const app = await openApp();
+  const sub = app.field('Подзаголовок');
+  const subBefore = sub.value;
+  await app.type(app.field('Название схемы'), 'Правка A');
+  await app.type(sub, 'Правка B');
+  pressKey(app); // отмена правки подзаголовка
+  assert.ok(await waitFor(() => app.field('Подзаголовок').value === subBefore), 'отмена сняла правку подзаголовка');
+  assert.equal(app.field('Название схемы').value, 'Правка A', 'заголовок не тронут');
+  await app.type(app.field('Название схемы'), 'Правка C'); // новая правка вместо возврата
+  pressKey(app, { shiftKey: true });
+  await flush();
+  assert.equal(app.field('Название схемы').value, 'Правка C', 'возврат после новой правки — пустая операция');
+  assert.equal(app.field('Подзаголовок').value, subBefore, 'подзаголовок остался прежним');
+  app.w.close();
+});
+
+test('в текстовом поле Ctrl+Z не перехватывается приложением', async () => {
+  const app = await openApp();
+  const title = app.field('Название схемы');
+  await app.type(title, 'Правка в поле');
+  title.focus();
+  const ev = new app.w.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true });
+  title.dispatchEvent(ev);
+  await flush();
+  assert.equal(ev.defaultPrevented, false, 'браузеру дан ход для собственной отмены поля');
+  assert.equal(app.field('Название схемы').value, 'Правка в поле', 'значение проекта не тронуто');
+  assert.equal(storedTitle(app), 'Правка в поле', 'автосохранение не тронуто');
+  app.w.close();
+});
+
+test('таблицы вкладок прокручиваются на узком экране', async () => {
+  const app = await openApp();
+  const scrollRegion = (el) => {
+    let n = el;
+    while (n && !String(n.className || '').includes('overflow-x-auto')) n = n.parentElement;
+    return n;
+  };
+  const check = (selector) => {
+    const input = app.$(selector);
+    assert.ok(input, `поле ${selector} существует`);
+    const region = scrollRegion(input);
+    assert.ok(region, `${selector} в контейнере прокрутки`);
+    assert.ok([...region.querySelectorAll('div')].some(d => String(d.className).includes('min-w-[760px]')),
+      `${selector}: у сетки задана минимальная ширина`);
+  };
+  await app.tab('Операторная');
+  check('input[aria-label*="(1): Название"]');
+  await app.tab('Серверная');
+  check('input[aria-label*="(1): Серверов"]');
+  check('input[aria-label*="(1): Коммутаторов"]');
+  assert.deepEqual(app.errors, []);
+  app.w.close();
+});
+
 test('поля проекта связаны с подписями, а поля строк имеют доступные имена', async () => {
   const app = await openApp();
   for (const label of ['Название схемы', 'Подзаголовок', 'Имя выходных файлов', 'Блоков в одном ряду',
