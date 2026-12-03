@@ -332,6 +332,36 @@ test('сбой чтения файла проекта показывает со�
   app.w.close();
 });
 
+for (const [label, type, ext] of [['⬇ PNG', 'image/png', '.png'], ['⬇ JPG', 'image/jpeg', '.jpg']]) {
+  test(`экспорт ${ext.slice(1).toUpperCase()} выдаёт файл с корректными размерами`, async () => {
+    const app = await openApp({ prepare(w) {
+      w.Image = class { set src(_) { setTimeout(() => this.onload(), 0); } };
+      w.HTMLCanvasElement.prototype.getContext = () => ({ fillRect() {}, drawImage() {} });
+      w.__cap = null;
+      w.HTMLCanvasElement.prototype.toBlob = function (done, t, q) {
+        w.__cap = { width: this.width, height: this.height, type: t, quality: q };
+        setTimeout(() => done(new w.Blob(['данные картинки'], { type: t })), 0);
+      };
+    } });
+    await app.click(app.button(label));
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(app.dialogs.alerts, [], 'ошибок при экспорте нет');
+    assert.equal(app.downloads.length, 1);
+    // Размеры холста — модель, умноженная на масштаб rasterScale (предел стороны
+    // и площади считается в core; здесь проверяем, что экспорт им следует).
+    const [, , vw, vh] = app.svg().getAttribute('viewBox').split(/\s+/).map(Number);
+    const s = core.rasterScale(vw, vh);
+    assert.deepEqual(app.w.__cap, { width: Math.round(vw * s), height: Math.round(vh * s), type, quality: 0.95 });
+    assert.ok(Math.round(vh * s) <= core.RASTER_MAX_DIM && Math.round(vw * s) <= core.RASTER_MAX_DIM,
+      'стороны холста не превышают предел canvas');
+    assert.equal(app.downloads[0].blob.type, type, 'MIME сохранённого файла');
+    assert.equal(app.downloads[0].name, 'structural_scheme' + ext, 'имя файла с правильным расширением');
+    assert.equal(app.$$('a[download]').length, 0, 'ссылка скачивания удалена из DOM');
+    assert.deepEqual(app.errors, []);
+    app.w.close();
+  });
+}
+
 for (const kind of ['нет контекста', 'исключение до toBlob', 'пустой toBlob', 'исключение в toBlob', 'ошибка изображения']) {
   test('экспорт PNG сообщает об ошибке: ' + kind, async () => {
     const app = await openApp({ prepare(w) {

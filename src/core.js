@@ -132,9 +132,14 @@
   // площади, и вместо картинки приходит пустой результат. Считаем масштаб заранее.
   const RASTER_SCALE = 2;          // обычный масштаб вывода — для чёткости линий
   const RASTER_MAX_PIXELS = 16e6;  // предел площади canvas (учитывает лимиты браузеров)
+  const RASTER_MAX_DIM = 16384;    // предел стороны canvas: у части браузеров 16384 px
   const rasterScale = (width, height) => {
-    const fit = Math.sqrt(RASTER_MAX_PIXELS / Math.max(1, width * height));
-    return Math.max(0.1, Math.min(RASTER_SCALE, fit));
+    const w = Math.max(1, width), h = Math.max(1, height);
+    const fitArea = Math.sqrt(RASTER_MAX_PIXELS / (w * h));
+    const s = Math.min(RASTER_SCALE, fitArea, RASTER_MAX_DIM / Math.max(w, h));
+    // Для вырожденных размеров (Infinity/NaN) результат остаётся положительным
+    // и конечным: canvas всё равно получится (хоть и крошечным), а не 0×0.
+    return s > 0 && Number.isFinite(s) ? s : 1e-6;
   };
 
   // ---------- Геометрия ----------
@@ -1164,7 +1169,7 @@
   return {
     COLORS, NAME_BY_COLOR, OP_TYPES, OP_LINKS, AUTO_UPLINKS, AUTO_UPLINK_OPTIONS, UPLINK_NONE, KVM_PANEL_ID,
     PROJECT_DEFAULTS, ITEM_DEFAULTS, FORMAT, FORMAT_VERSION, STORAGE_KEY, STORAGE_BACKUP_KEY,
-    COUNT_MAX, PER_ROW_MAX, RASTER_SCALE, RASTER_MAX_PIXELS,
+    COUNT_MAX, PER_ROW_MAX, RASTER_SCALE, RASTER_MAX_PIXELS, RASTER_MAX_DIM,
     uid, fit, wrapText, pad2, toCount, clampPerRow, rasterScale, signalLabel, signalsOf, fileNameOf, routeBand,
     createDefaultState, newOpItem, newRack, newNetCab, newAutoCab,
     serializeState, normalizeState, parseState, makeResolvers,

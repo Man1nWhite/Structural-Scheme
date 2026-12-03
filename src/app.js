@@ -42,8 +42,12 @@
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = name;
+    // часть браузеров (Firefox) не кликает ссылку вне DOM
+    document.body.appendChild(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    a.remove();
+    // URL освобождаем с запасом: скачивание могло ещё идти
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }
 
   // ---------- UI-атомы ----------
